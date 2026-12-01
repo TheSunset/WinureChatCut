@@ -1,0 +1,383 @@
+import Foundation
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct MediaBin: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var items: Set<Clip.ID> = []
+}
+
+struct SavedChatMessage: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var user: Bool
+    var provider: String?
+    var text: String
+
+    var isValid: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.utf8.count <= 100_000
+            && (provider?.count ?? 0) <= 64
+    }
+}
+
+struct TimelineSequence: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var clips: [Clip] = []
+    var captions: [Caption]?
+    var timelineLanes: Set<Int>?
+    var trackStates: [Int: TimelineTrackState]?
+    var trackNames: [Int: String]?
+    var canvas: CanvasSettings?
+    var markers: [TimelineMarker]?
+    var captionStyle: CaptionStyle?
+    var autoDuckBGM: Bool?
+
+    var isValid: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.count <= 64
+            && clips.allSatisfy(\.isValid) && Set(clips.map(\.id)).count == clips.count
+            && (captions ?? []).allSatisfy(\.isValid)
+            && (canvas?.isValid ?? true)
+            && (captionStyle?.isValid ?? true)
+            && (markers ?? []).allSatisfy(\.isValid)
+            && Set((markers ?? []).map(\.id)).count == (markers ?? []).count
+            && (trackNames ?? [:]).values.allSatisfy({ !$0.isEmpty && $0.count <= 48 })
+            && (timelineLanes ?? []).union((trackStates ?? [:]).keys).union((trackNames ?? [:]).keys)
+                .allSatisfy({ (-32...32).contains($0) && $0 != 0 })
+    }
+}
+
+struct ProjectDocument: FileDocument {
+    static let type = UTType(exportedAs: "dev.winurechatcut.project-package", conformingTo: .package)
+    static let readableContentTypes = [type]
+    static let packageExtension = "winurecut"
+
+    private struct Manifest: Codable {
+        let format: String
+        let version: Int
+    }
+
+    private struct TimelineContent: Codable {
+        var clips: [Clip]
+        var captions: [Caption]?
+        var lanes: Set<Int>?
+        var tracks: [Int: TimelineTrackState]?
+        var transcripts: [TimedTranscript]?
+        var trackNames: [Int: String]?
+        var canvas: CanvasSettings?
+        var markers: [TimelineMarker]?
+        var captionStyle: CaptionStyle?
+        var autoDuckBGM: Bool?
+        var activeSequenceID: UUID?
+        var activeSequenceName: String?
+        var otherSequences: [TimelineSequence]?
+    }
+
+    private struct MediaCatalog: Codable {
+        var items: [Clip]?
+        var bins: [MediaBin]?
+    }
+
+    private struct ChatLog: Codable {
+        var messages: [SavedChatMessage]
+    }
+
+    private static let manifest = Manifest(format: "winurechatcut-project", version: 1)
+    private static let maxComponentSize = 16_000_000
+
+    var clips: [Clip] = []
+    var captions: [Caption]?
+    var media: [Clip]?
+    var mediaBins: [MediaBin]?
+    var timelineLanes: Set<Int>?
+    var trackStates: [Int: TimelineTrackState]?
+    var transcripts: [TimedTranscript]?
+    var trackNames: [Int: String]?
+    var canvas: CanvasSettings?
+    var markers: [TimelineMarker]?
+    var captionStyle: CaptionStyle?
+    var autoDuckBGM: Bool?
+    var activeSequenceID: UUID?
+    var activeSequenceName: String?
+    var otherSequences: [TimelineSequence]?
+    var chatHistory: [SavedChatMessage]?
+
+    var effectiveCanvas: CanvasSettings { canvas ?? .landscape1080p }
+    var effectiveCaptionStyle: CaptionStyle { captionStyle ?? .standard }
+    var currentSequenceID: UUID { activeSequenceID ?? UUID(uuidString: "00000000-0000-0000-0000-000000000001")! }
+    var currentSequenceName: String { activeSequenceName ?? "主时间线" }
+
+    struct SequenceSummary: Identifiable, Hashable {
+        var id: UUID
+        var name: String
+        var canvas: CanvasSettings
+        var clipCount: Int
+        var isActive: Bool
+    }
+
+    var sequenceSummaries: [SequenceSummary] {
+        let active = SequenceSummary(
+            id: currentSequenceID,
+            name: currentSequenceName,
+            canvas: effectiveCanvas,
+            clipCount: clips.count,
+            isActive: true
+        )
+        let others = (otherSequences ?? []).map { seq in
+            SequenceSummary(
+                id: seq.id,
+                name: seq.name,
+                canvas: seq.canvas ?? .landscape1080p,
+                clipCount: seq.clips.count,
+                isActive: false
+            )
+        }
+        return ([active] + others).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    init() {}
+
+    init(configuration: ReadConfiguration) throws {
+        self = try Self.read(configuration.file)
+    }
+
+    mutating func createSequence(named requestedName: String, canvas newCanvas: CanvasSettings, copyCurrent: Bool) {
+        let snapshot = snapshotActiveSequence()
+        var list = (otherSequences ?? []).filter { $0.id != snapshot.id }
+        list.append(snapshot)
+        otherSequences = list
+
+        let cleanName = requestedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        activeSequenceID = UUID()
+        activeSequenceName = cleanName.isEmpty ? "新建时间线 \(list.count + 1)" : String(cleanName.prefix(48))
+        canvas = newCanvas == .landscape1080p ? nil : newCanvas
+
+        if copyCurrent {
+            clips = clips.map { item in
+                var copy = item
+                copy.id = UUID()
+                if newCanvas.isPortrait, !snapshot.canvasSafe.isPortrait, copy.track > 0, copy.verticalBlurFill == nil {
+                    copy.verticalBlurFill = true
+                }
+                return copy
+            }
+            captions = captions?.map { cue in
+                var copy = cue
+                copy.id = UUID()
+                return copy
+            }
+            markers = markers?.map { marker in
+                var copy = marker
+                copy.id = UUID()
+                return copy
+            }
+        } else {
+            clips = []
+            captions = nil
+            timelineLanes = nil
+            trackStates = nil
+            trackNames = nil
+            markers = nil
+        }
+    }
+
+    mutating func switchSequence(to id: UUID) {
+        guard id != currentSequenceID,
+              var list = otherSequences,
+              let index = list.firstIndex(where: { $0.id == id }) else { return }
+        let target = list.remove(at: index)
+        list.append(snapshotActiveSequence())
+        otherSequences = list.isEmpty ? nil : list
+        restoreActiveSequence(from: target)
+    }
+
+    mutating func renameActiveSequence(to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 48 else { return }
+        if activeSequenceID == nil { activeSequenceID = currentSequenceID }
+        activeSequenceName = trimmed
+    }
+
+    mutating func deleteActiveSequence() {
+        guard var list = otherSequences, !list.isEmpty else { return }
+        let next = list.removeFirst()
+        otherSequences = list.isEmpty ? nil : list
+        restoreActiveSequence(from: next)
+    }
+
+    private func snapshotActiveSequence() -> TimelineSequence {
+        TimelineSequence(
+            id: currentSequenceID,
+            name: currentSequenceName,
+            clips: clips,
+            captions: captions,
+            timelineLanes: timelineLanes,
+            trackStates: trackStates,
+            trackNames: trackNames,
+            canvas: canvas,
+            markers: markers,
+            captionStyle: captionStyle,
+            autoDuckBGM: autoDuckBGM
+        )
+    }
+
+    private mutating func restoreActiveSequence(from sequence: TimelineSequence) {
+        activeSequenceID = sequence.id
+        activeSequenceName = sequence.name
+        clips = sequence.clips
+        captions = sequence.captions
+        timelineLanes = sequence.timelineLanes
+        trackStates = sequence.trackStates
+        trackNames = sequence.trackNames
+        canvas = sequence.canvas
+        markers = sequence.markers
+        captionStyle = sequence.captionStyle
+        autoDuckBGM = sequence.autoDuckBGM
+    }
+
+    private static func validate(_ project: Self) throws -> Self {
+        guard project.clips.allSatisfy(\.isValid), Set(project.clips.map(\.id)).count == project.clips.count,
+              (project.captions ?? []).allSatisfy(\.isValid), (project.media ?? []).allSatisfy(\.isValid),
+              (project.transcripts ?? []).allSatisfy(\.isValid),
+              (project.canvas?.isValid ?? true),
+              (project.captionStyle?.isValid ?? true),
+              (project.markers ?? []).allSatisfy(\.isValid),
+              Set((project.markers ?? []).map(\.id)).count == (project.markers ?? []).count,
+              (project.otherSequences ?? []).count <= 32,
+              (project.otherSequences ?? []).allSatisfy(\.isValid),
+              (project.chatHistory ?? []).count <= 400, (project.chatHistory ?? []).allSatisfy(\.isValid),
+              (project.trackNames ?? [:]).values.allSatisfy({ !$0.isEmpty && $0.count <= 48 }),
+              Set((project.mediaBins ?? []).map(\.id)).count == (project.mediaBins ?? []).count,
+              (project.timelineLanes ?? []).union((project.trackStates ?? [:]).keys).union((project.trackNames ?? [:]).keys)
+                .allSatisfy({ (-32...32).contains($0) && $0 != 0 }) else {
+            throw EditError.unsupportedProject
+        }
+        return project
+    }
+
+    static func load(_ url: URL) throws -> Self {
+        let metadata = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard url.pathExtension.lowercased() == packageExtension,
+              metadata.isDirectory == true, metadata.isSymbolicLink != true else { throw EditError.unsupportedProject }
+        let timeline = url.appendingPathComponent("Timeline", isDirectory: true)
+        let media = url.appendingPathComponent("Media", isDirectory: true)
+        for directory in [timeline, media] {
+            let info = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard info.isDirectory == true, info.isSymbolicLink != true else { throw EditError.unsupportedProject }
+        }
+        let chatURL = url.appendingPathComponent("Chats", isDirectory: true).appendingPathComponent("conversation.json")
+        let chatData = FileManager.default.fileExists(atPath: chatURL.path) ? (try? readComponent(chatURL)) : nil
+        return try decodePackage(manifest: readComponent(url.appendingPathComponent("project.json")),
+                                 timeline: readComponent(timeline.appendingPathComponent("timeline.json")),
+                                 media: readComponent(media.appendingPathComponent("catalog.json")),
+                                 chats: chatData)
+    }
+
+    static func read(_ wrapper: FileWrapper) throws -> Self {
+        guard wrapper.isDirectory else { throw EditError.unsupportedProject }
+        let children = wrapper.fileWrappers
+        guard let timeline = children?["Timeline"], timeline.isDirectory,
+              let media = children?["Media"], media.isDirectory else { throw EditError.unsupportedProject }
+        let chatData: Data? = if let chats = children?["Chats"], chats.isDirectory,
+                                 let file = chats.fileWrappers?["conversation.json"] {
+            try? readComponent(file)
+        } else {
+            nil
+        }
+        return try decodePackage(manifest: readComponent(children?["project.json"]),
+                                 timeline: readComponent(timeline.fileWrappers?["timeline.json"]),
+                                 media: readComponent(media.fileWrappers?["catalog.json"]),
+                                 chats: chatData)
+    }
+
+    private static func readComponent(_ url: URL) throws -> Data {
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true,
+              let size = info.fileSize, size <= maxComponentSize else { throw EditError.unsupportedProject }
+        return try Data(contentsOf: url)
+    }
+
+    private static func readComponent(_ wrapper: FileWrapper?) throws -> Data {
+        guard let wrapper, wrapper.isRegularFile, let data = wrapper.regularFileContents,
+              data.count <= maxComponentSize else { throw EditError.unsupportedProject }
+        return data
+    }
+
+    private static func decodePackage(manifest: Data, timeline: Data, media: Data, chats: Data? = nil) throws -> Self {
+        let decoder = JSONDecoder()
+        let header = try decoder.decode(Manifest.self, from: manifest)
+        guard header.format == Self.manifest.format, header.version == Self.manifest.version else {
+            throw EditError.unsupportedProject
+        }
+        let content = try decoder.decode(TimelineContent.self, from: timeline)
+        let catalog = try decoder.decode(MediaCatalog.self, from: media)
+        var document = Self()
+        document.clips = content.clips
+        document.captions = content.captions
+        document.timelineLanes = content.lanes
+        document.trackStates = content.tracks
+        document.transcripts = content.transcripts
+        document.trackNames = content.trackNames
+        document.canvas = content.canvas
+        document.markers = content.markers
+        document.captionStyle = content.captionStyle
+        document.autoDuckBGM = content.autoDuckBGM
+        document.activeSequenceID = content.activeSequenceID
+        document.activeSequenceName = content.activeSequenceName
+        document.otherSequences = content.otherSequences
+        document.media = catalog.items
+        document.mediaBins = catalog.bins
+        if let chats, let decodedChats = try? decoder.decode(ChatLog.self, from: chats) {
+            document.chatHistory = decodedChats.messages
+        }
+        return try validate(document)
+    }
+
+    func package(preserving existing: FileWrapper? = nil) throws -> FileWrapper {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        func component<T: Encodable>(_ value: T) throws -> FileWrapper {
+            let data = try encoder.encode(value)
+            guard data.count <= Self.maxComponentSize else { throw EditError.unsupportedProject }
+            return FileWrapper(regularFileWithContents: data)
+        }
+        func children(_ wrapper: FileWrapper?) -> [String: FileWrapper] {
+            guard let wrapper, wrapper.isDirectory else { return [:] }
+            return wrapper.fileWrappers ?? [:]
+        }
+        var root = children(existing)
+        var timeline = children(root["Timeline"])
+        var mediaEntries = children(root["Media"])
+        root["project.json"] = try component(Self.manifest)
+        timeline["timeline.json"] = try component(TimelineContent(
+            clips: clips, captions: captions, lanes: timelineLanes,
+            tracks: trackStates, transcripts: transcripts, trackNames: trackNames,
+            canvas: canvas == .landscape1080p ? nil : canvas,
+            markers: (markers?.isEmpty == false) ? markers : nil,
+            captionStyle: captionStyle == .standard ? nil : captionStyle,
+            autoDuckBGM: autoDuckBGM == true ? true : nil,
+            activeSequenceID: (otherSequences?.isEmpty == false || activeSequenceName != nil) ? currentSequenceID : nil,
+            activeSequenceName: activeSequenceName,
+            otherSequences: (otherSequences?.isEmpty == false) ? otherSequences : nil
+        ))
+        mediaEntries["catalog.json"] = try component(MediaCatalog(items: media, bins: mediaBins))
+        root["Timeline"] = FileWrapper(directoryWithFileWrappers: timeline)
+        root["Media"] = FileWrapper(directoryWithFileWrappers: mediaEntries)
+        if let chatHistory, !chatHistory.isEmpty {
+            var chats = children(root["Chats"])
+            chats["conversation.json"] = try component(ChatLog(messages: Array(chatHistory.suffix(400))))
+            root["Chats"] = FileWrapper(directoryWithFileWrappers: chats)
+        } else {
+            root.removeValue(forKey: "Chats")
+        }
+        return FileWrapper(directoryWithFileWrappers: root)
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        try package(preserving: configuration.existingFile)
+    }
+}
+
+private extension TimelineSequence {
+    var canvasSafe: CanvasSettings { canvas ?? .landscape1080p }
+}

@@ -1,0 +1,46 @@
+import Foundation
+
+@main
+enum TimelineDragSmoke {
+    static func main() {
+        let clip = Clip(url: URL(fileURLWithPath: "/tmp/sample.mp4"), duration: 20,
+                        start: 2, end: 12, position: 5, lane: 1)
+        func edit(_ kind: TimelineDragKind, delta: Double, lane: Int = 1, snapPoints: [Double] = []) -> Clip {
+            TimelineDrag.edit(clip, kind: kind, delta: delta, lane: lane, snapPoints: snapPoints, snapDistance: 0.2)
+        }
+        let head = edit(.head, delta: 3)
+        precondition(head.position == 8 && head.start == 5 && head.end == 12)
+        let extensionAtHead = edit(.head, delta: -10)
+        precondition(extensionAtHead.position == 3 && extensionAtHead.start == 0)
+        let tail = edit(.tail, delta: -3)
+        precondition(tail.position == 5 && tail.start == 2 && tail.end == 9)
+        precondition(edit(.tail, delta: 30).end == 20)
+        precondition(edit(.tail, delta: -30).length >= 0.033)
+        let moved = edit(.move, delta: 1.91, lane: 2, snapPoints: [7])
+        precondition(moved.position == 7 && moved.track == 2 && moved.length == 10)
+        precondition(edit(.move, delta: 2, lane: -1).track == 1)
+        let caption = Caption(start: 1, end: 1.5, text: "字幕")
+        let captionMoved = TimelineEditing.moveCaption(caption, delta: 0.46, snapPoints: [2], snapDistance: 0.1)
+        precondition(captionMoved.id == caption.id && captionMoved.start == 1.5 && captionMoved.end == 2)
+        let captionAtZero = TimelineEditing.moveCaption(caption, delta: -9, snapPoints: [], snapDistance: 0)
+        precondition(captionAtZero.start == 0 && captionAtZero.end == 0.5)
+        let audio = Clip(url: clip.url, duration: 20, end: 12, position: 0, lane: -1, audioOnly: true)
+        let source = Clip(url: clip.url, duration: 20, start: 1, end: 4, position: 8, lane: 1)
+        let split = TimelineEditing.split([clip, audio], id: clip.id, at: 8)!
+        precondition(split.clips[0].id == clip.id && split.clips[0].end == 5)
+        precondition(split.right.id != clip.id && split.right.start == 5 && split.right.position == 8)
+        precondition(split.clips[2] == audio && TimelineEditing.split([clip], id: clip.id, at: 5) == nil)
+
+        let inserted = TimelineEditing.place([source], on: [clip, audio], operation: .insert)!
+        precondition(inserted[0].position == 5 && inserted[0].end == 5)
+        precondition(inserted[1].position == 11 && inserted[1].start == 5 && inserted[2] == audio)
+        precondition(inserted.last == source)
+
+        let overwritten = TimelineEditing.place([source], on: [clip, audio], operation: .overwrite)!
+        precondition(overwritten[0].id == clip.id && overwritten[0].end == 5)
+        precondition(overwritten[1].position == 11 && overwritten[1].start == 8)
+        precondition(overwritten[2] == audio && overwritten.last == source)
+        precondition(Set(overwritten.map(\.id)).count == overwritten.count)
+        print("Timeline edit rules passed: trim, snapping, compatible moves, split, insert and overwrite.")
+    }
+}

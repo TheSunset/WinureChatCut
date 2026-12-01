@@ -1,0 +1,23 @@
+# Build products
+/build/
+/.build/
+/.swiftpm/
+
+# Xcode user and derived files
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.xcscmblueprint
+
+# macOS metadata
+.DS_Store
+*/.DS_Store
+
+# Local credentials and configuration
+.env
+.env.*
+!.env.example
+
+# Downloaded Whisper models are large, machine-local assets. Keep the directory
+# so the build script can copy any model supplied locally.
+/Vendor/whisper/models/*.bin
