@@ -4,12 +4,12 @@
 
 ## 从源码快速开始
 
-需要 macOS 15 或更新版和 Xcode 26 或更新版。在克隆后的项目根目录运行：
+需要 macOS 15 或更新版和 Xcode 26 或更新版。你可以直接用 Xcode 打开 `WinureChatCut.xcodeproj` 按 `⌘R` 运行调试，或在项目根目录执行命令行构建：
 
 ```bash
 # 可选：下载离线 Whisper 转写模型（约 574 MB）
 bash scripts/download-whisper-model.sh
-# 构建应用
+# 构建通用二进制发布包（调用 xcodebuild）
 bash build.sh
 open build/WinureChatCut.app
 ```
@@ -97,9 +97,10 @@ ffmpeg -y -f lavfi -i color=red:s=320x240:r=30:d=2 -f lavfi -i sine=duration=2 \
   -c:v libx264 -c:a aac -shortest build/smoke/red.mp4
 ffmpeg -y -f lavfi -i color=blue:s=240x320:r=30:d=2 -c:v libx264 build/smoke/blue.mp4
 ffmpeg -y -i build/smoke/blue.mp4 -frames:v 1 build/smoke/still.png
-xcrun swiftc Timeline.swift ProjectMedia.swift StoragePaths.swift ProjectDocument.swift TimelineEditing.swift \
-  EditProposal.swift AgentSkills.swift MediaAnalysis.swift FinalCutExport.swift StillImage.swift \
-  Smoke.swift -o build/smoke/check
+xcrun swiftc Sources/Core/Timeline.swift Sources/Core/ProjectMedia.swift Sources/Core/StoragePaths.swift \
+  Sources/Core/ProjectDocument.swift Sources/Core/TimelineEditing.swift Sources/Core/EditProposal.swift \
+  Sources/Core/AgentSkills.swift Sources/Core/MediaAnalysis.swift Sources/App/FinalCutExport.swift \
+  Sources/Core/StillImage.swift SmokeTests/Smoke.swift -o build/smoke/check
 build/smoke/check build/smoke/red.mp4 build/smoke/blue.mp4 build/smoke/results build/smoke/still.png
 ```
 
@@ -114,7 +115,9 @@ build/smoke/check build/smoke/red.mp4 build/smoke/blue.mp4 build/smoke/results b
 
 ```bash
 mkdir -p build/smoke
-xcrun swiftc -module-cache-path build/smoke/modules Timeline.swift ProjectMedia.swift StoragePaths.swift TimelineEditing.swift TimelineDragSmoke.swift -o build/smoke/timeline
+xcrun swiftc -module-cache-path build/smoke/modules Sources/Core/Timeline.swift Sources/Core/ProjectMedia.swift \
+  Sources/Core/StoragePaths.swift Sources/Core/TimelineEditing.swift SmokeTests/TimelineDragSmoke.swift \
+  -o build/smoke/timeline
 build/smoke/timeline
 ```
 

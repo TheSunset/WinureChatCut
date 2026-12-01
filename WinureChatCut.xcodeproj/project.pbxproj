@@ -1,0 +1,608 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		3B99D3BD344D46B8253AF253 /* Timeline.swift */ = {isa = PBXBuildFile; fileRef = 5787D5F1694A33081EE92C6C /* Timeline.swift */; };
+		49B846572D66E670710316DB /* ProjectMedia.swift */ = {isa = PBXBuildFile; fileRef = 79AA3D54D393BFC2B1A0F5EA /* ProjectMedia.swift */; };
+		8A3EE2CD48984AC7E413BCA1 /* StoragePaths.swift */ = {isa = PBXBuildFile; fileRef = 51225570BE2C952E0A2EE6E6 /* StoragePaths.swift */; };
+		AC24B2F89FC4CB0A36DBE009 /* ProjectDocument.swift */ = {isa = PBXBuildFile; fileRef = C1268A28D6EC4DC9491E9995 /* ProjectDocument.swift */; };
+		164749968C8C90DF8C8A778E /* TimelineEditing.swift */ = {isa = PBXBuildFile; fileRef = BB865F0827A511990C32817A /* TimelineEditing.swift */; };
+		468F16F1726B47188991769F /* StillImage.swift */ = {isa = PBXBuildFile; fileRef = 3278E1B3E854AE75FA5F6653 /* StillImage.swift */; };
+		0973BACE4296E3DD5A9BEF5F /* ProjectLibrary.swift */ = {isa = PBXBuildFile; fileRef = F627EC0C7A29CE00D2FA5140 /* ProjectLibrary.swift */; };
+		8F1FFD8A5F3177F343361E98 /* MediaAnalysis.swift */ = {isa = PBXBuildFile; fileRef = B2E802540984F7B3A03DF174 /* MediaAnalysis.swift */; };
+		0BA508B79E6A3CC3C61DC6AD /* SpeechCaptions.swift */ = {isa = PBXBuildFile; fileRef = 8A7A3D73E23FE8EEAC553EDC /* SpeechCaptions.swift */; };
+		AD409550C3B0FF52DBBA5F10 /* LiveMCPBridge.swift */ = {isa = PBXBuildFile; fileRef = A723A3F03AA1593B351FDF3D /* LiveMCPBridge.swift */; };
+		BECF1F283D92FC4B6038A8DD /* EditProposal.swift */ = {isa = PBXBuildFile; fileRef = E4D441261EB6B3AA1A34980F /* EditProposal.swift */; };
+		8A7AE7C8E64225E905D44319 /* AgentSkills.swift */ = {isa = PBXBuildFile; fileRef = 455CCF763E8CA322F7F5A2C0 /* AgentSkills.swift */; };
+		B5B5204B68C87AA298839607 /* WinureChatCutApp.swift */ = {isa = PBXBuildFile; fileRef = 435F65CA13716F4885AE84A8 /* WinureChatCutApp.swift */; };
+		D5BF6E94ECB74AA37A9409FA /* ProjectHome.swift */ = {isa = PBXBuildFile; fileRef = 758459608186C472B24442B7 /* ProjectHome.swift */; };
+		C7262FF9588A1EDA8420475D /* MediaLibraryPane.swift */ = {isa = PBXBuildFile; fileRef = 06F3602F738C222C2501E405 /* MediaLibraryPane.swift */; };
+		54DC509FF8F792FEA6A6C0CE /* TrackStrip.swift */ = {isa = PBXBuildFile; fileRef = 7013BF34B14AB093FE09BA6B /* TrackStrip.swift */; };
+		9335A6DD7E4979C6E15A9C29 /* EditorInspector.swift */ = {isa = PBXBuildFile; fileRef = 87B1E189B008295FF2DEE793 /* EditorInspector.swift */; };
+		7C06AE5093DC420DB68C4B6B /* AgentPanel.swift */ = {isa = PBXBuildFile; fileRef = 0A02AB0EB99313DFBD49AFBF /* AgentPanel.swift */; };
+		43412AEE1E6C03531E684DEB /* AudioWaveform.swift */ = {isa = PBXBuildFile; fileRef = 19B0E47B302611586295A56B /* AudioWaveform.swift */; };
+		3456599230F351526F7C5D7C /* FinalCutExport.swift */ = {isa = PBXBuildFile; fileRef = 5267A4B1A8E8A6CD2D083868 /* FinalCutExport.swift */; };
+		390522214A2731137D45F45C /* AntigravityAgent.swift */ = {isa = PBXBuildFile; fileRef = FA072D26BB1F27C0E1E6477C /* AntigravityAgent.swift */; };
+		73D650B589FA65050F59575C /* CodexAgent.swift */ = {isa = PBXBuildFile; fileRef = BB6FCCAEC4D430D2872A2D06 /* CodexAgent.swift */; };
+		00BA3179448E44A0D35C28A0 /* CodexProcess.swift */ = {isa = PBXBuildFile; fileRef = 06E25386BEE2D993F590E2EE /* CodexProcess.swift */; };
+		2069E7DA44297C7B23D96537 /* WinureChatCut.icns */ = {isa = PBXBuildFile; fileRef = CCB07A2DF04644A98489F533 /* WinureChatCut.icns */; };
+		95695AE9485F2ABA317B0BE9 /* Skills */ = {isa = PBXBuildFile; fileRef = 1D9EAAB709A54695127841CA /* Skills */; };
+		1498C1955E2B9455B3807E84 /* winurechatcut-mcp */ = {isa = PBXBuildFile; fileRef = 0A31684561222756A41A8F0F /* winurechatcut-mcp */; settings = { ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		1DE3C77690784DD2ABE6BD2C /* winurechatcut-codex-supervisor */ = {isa = PBXBuildFile; fileRef = 5F1B649A0C7C7D360F4E10D9 /* winurechatcut-codex-supervisor */; settings = { ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		6801AAC23FC8C05175B9A2A3 /* Timeline.swift */ = {isa = PBXBuildFile; fileRef = 5787D5F1694A33081EE92C6C /* Timeline.swift */; };
+		A5BA799A934F951ABD03DCA5 /* ProjectMedia.swift */ = {isa = PBXBuildFile; fileRef = 79AA3D54D393BFC2B1A0F5EA /* ProjectMedia.swift */; };
+		03DE77CD9A6F6DD963ECDAF7 /* StoragePaths.swift */ = {isa = PBXBuildFile; fileRef = 51225570BE2C952E0A2EE6E6 /* StoragePaths.swift */; };
+		40C98904A4BFB934278394EA /* ProjectDocument.swift */ = {isa = PBXBuildFile; fileRef = C1268A28D6EC4DC9491E9995 /* ProjectDocument.swift */; };
+		43014462D2D0B5614D50787E /* TimelineEditing.swift */ = {isa = PBXBuildFile; fileRef = BB865F0827A511990C32817A /* TimelineEditing.swift */; };
+		782EF6F0FFBFD02A53B5EB68 /* StillImage.swift */ = {isa = PBXBuildFile; fileRef = 3278E1B3E854AE75FA5F6653 /* StillImage.swift */; };
+		2DC5B70B16A940E065F88228 /* ProjectLibrary.swift */ = {isa = PBXBuildFile; fileRef = F627EC0C7A29CE00D2FA5140 /* ProjectLibrary.swift */; };
+		5D68C17A47EA4DBB141F9A9E /* MediaAnalysis.swift */ = {isa = PBXBuildFile; fileRef = B2E802540984F7B3A03DF174 /* MediaAnalysis.swift */; };
+		407E37A0AB037456C917BA7F /* SpeechCaptions.swift */ = {isa = PBXBuildFile; fileRef = 8A7A3D73E23FE8EEAC553EDC /* SpeechCaptions.swift */; };
+		55D5140D964AD6359CF78458 /* LiveMCPBridge.swift */ = {isa = PBXBuildFile; fileRef = A723A3F03AA1593B351FDF3D /* LiveMCPBridge.swift */; };
+		65A4B6D25DE1286CF14C1755 /* EditProposal.swift */ = {isa = PBXBuildFile; fileRef = E4D441261EB6B3AA1A34980F /* EditProposal.swift */; };
+		5AE1BE9CD615DBCDD7F70AA7 /* AgentSkills.swift */ = {isa = PBXBuildFile; fileRef = 455CCF763E8CA322F7F5A2C0 /* AgentSkills.swift */; };
+		D2A1CB81F6BFB4ED2F1FA165 /* MCP.swift */ = {isa = PBXBuildFile; fileRef = 9DC4F8659C1D4322DE2B2D9F /* MCP.swift */; };
+		B5BD5E6740AAF0F4922E769A /* CodexSupervisor.c */ = {isa = PBXBuildFile; fileRef = F3AF76B5983374DA7C01B08A /* CodexSupervisor.c */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		66F8339D7FF970DC389DCFA4 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 6C2879E15EB9A5EE4D40B212 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4A895575D7E31BC4E249F39A;
+			remoteInfo = "winurechatcut-mcp";
+		};
+		7B4FB00C4F20C32DE8F97659 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 6C2879E15EB9A5EE4D40B212 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 7FEF1797E5ED9767288A4582;
+			remoteInfo = "winurechatcut-codex-supervisor";
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		B57618079B3B9B07F1E7B245 /* Embed Helpers */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "Contents/Helpers";
+			dstSubfolderSpec = 1;
+			files = (
+				1498C1955E2B9455B3807E84 /* winurechatcut-mcp */,
+				1DE3C77690784DD2ABE6BD2C /* winurechatcut-codex-supervisor */,
+			);
+			name = "Embed Helpers";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		5787D5F1694A33081EE92C6C /* Timeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Timeline.swift; sourceTree = "<group>"; };
+		79AA3D54D393BFC2B1A0F5EA /* ProjectMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectMedia.swift; sourceTree = "<group>"; };
+		51225570BE2C952E0A2EE6E6 /* StoragePaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoragePaths.swift; sourceTree = "<group>"; };
+		C1268A28D6EC4DC9491E9995 /* ProjectDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectDocument.swift; sourceTree = "<group>"; };
+		BB865F0827A511990C32817A /* TimelineEditing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineEditing.swift; sourceTree = "<group>"; };
+		3278E1B3E854AE75FA5F6653 /* StillImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StillImage.swift; sourceTree = "<group>"; };
+		F627EC0C7A29CE00D2FA5140 /* ProjectLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectLibrary.swift; sourceTree = "<group>"; };
+		B2E802540984F7B3A03DF174 /* MediaAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaAnalysis.swift; sourceTree = "<group>"; };
+		8A7A3D73E23FE8EEAC553EDC /* SpeechCaptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechCaptions.swift; sourceTree = "<group>"; };
+		A723A3F03AA1593B351FDF3D /* LiveMCPBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveMCPBridge.swift; sourceTree = "<group>"; };
+		E4D441261EB6B3AA1A34980F /* EditProposal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditProposal.swift; sourceTree = "<group>"; };
+		455CCF763E8CA322F7F5A2C0 /* AgentSkills.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSkills.swift; sourceTree = "<group>"; };
+		435F65CA13716F4885AE84A8 /* WinureChatCutApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WinureChatCutApp.swift; sourceTree = "<group>"; };
+		758459608186C472B24442B7 /* ProjectHome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectHome.swift; sourceTree = "<group>"; };
+		06F3602F738C222C2501E405 /* MediaLibraryPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibraryPane.swift; sourceTree = "<group>"; };
+		7013BF34B14AB093FE09BA6B /* TrackStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackStrip.swift; sourceTree = "<group>"; };
+		87B1E189B008295FF2DEE793 /* EditorInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorInspector.swift; sourceTree = "<group>"; };
+		0A02AB0EB99313DFBD49AFBF /* AgentPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPanel.swift; sourceTree = "<group>"; };
+		19B0E47B302611586295A56B /* AudioWaveform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioWaveform.swift; sourceTree = "<group>"; };
+		5267A4B1A8E8A6CD2D083868 /* FinalCutExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinalCutExport.swift; sourceTree = "<group>"; };
+		FA072D26BB1F27C0E1E6477C /* AntigravityAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AntigravityAgent.swift; sourceTree = "<group>"; };
+		BB6FCCAEC4D430D2872A2D06 /* CodexAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexAgent.swift; sourceTree = "<group>"; };
+		06E25386BEE2D993F590E2EE /* CodexProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexProcess.swift; sourceTree = "<group>"; };
+		9DC4F8659C1D4322DE2B2D9F /* MCP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCP.swift; sourceTree = "<group>"; };
+		F3AF76B5983374DA7C01B08A /* CodexSupervisor.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = CodexSupervisor.c; sourceTree = "<group>"; };
+		6EB033E592E108911BAF547A /* Smoke.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Smoke.swift; sourceTree = "<group>"; };
+		EE4D5F071D73EBD9B83BD9D0 /* TimelineDragSmoke.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineDragSmoke.swift; sourceTree = "<group>"; };
+		24FF32003D613E02A06D7C35 /* CodexSmoke.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexSmoke.swift; sourceTree = "<group>"; };
+		8062AF002EEADF5758606A8A /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		CCB07A2DF04644A98489F533 /* WinureChatCut.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = WinureChatCut.icns; sourceTree = "<group>"; };
+		1D9EAAB709A54695127841CA /* Skills */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Skills; sourceTree = "<group>"; };
+		73E26356B4A1AD1FAF3CCC20 /* WinureChatCut.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WinureChatCut.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		0A31684561222756A41A8F0F /* winurechatcut-mcp */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "winurechatcut-mcp"; sourceTree = BUILT_PRODUCTS_DIR; };
+		5F1B649A0C7C7D360F4E10D9 /* winurechatcut-codex-supervisor */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "winurechatcut-codex-supervisor"; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		4E19D870D4500A4DDCE13C42 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		ADDD02DB4FE7AF0579DE0070 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7D356A46CA63A2EF8091C1D1 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		2380F8FB932F1BBEA077512D = {
+			isa = PBXGroup;
+			children = (
+				805F8777CE9185D3DF0F0D16 /* Sources */,
+				FAEA0D393CD7EC0808C8B457 /* Resources */,
+				9CDF3A83F6BA21A8454B9ABC /* SmokeTests */,
+				B04662FAE29244DD82703609 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		805F8777CE9185D3DF0F0D16 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				F5B7B01F11D7983FE0145BF4 /* Core */,
+				C4B5E354E1E6B460EC3FD181 /* App */,
+				F3896591906DB7EF2516F617 /* MCP */,
+				8C8D256A52A0C84F3C70B71B /* Supervisor */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		F5B7B01F11D7983FE0145BF4 /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				5787D5F1694A33081EE92C6C /* Timeline.swift */,
+				79AA3D54D393BFC2B1A0F5EA /* ProjectMedia.swift */,
+				51225570BE2C952E0A2EE6E6 /* StoragePaths.swift */,
+				C1268A28D6EC4DC9491E9995 /* ProjectDocument.swift */,
+				BB865F0827A511990C32817A /* TimelineEditing.swift */,
+				3278E1B3E854AE75FA5F6653 /* StillImage.swift */,
+				F627EC0C7A29CE00D2FA5140 /* ProjectLibrary.swift */,
+				B2E802540984F7B3A03DF174 /* MediaAnalysis.swift */,
+				8A7A3D73E23FE8EEAC553EDC /* SpeechCaptions.swift */,
+				A723A3F03AA1593B351FDF3D /* LiveMCPBridge.swift */,
+				E4D441261EB6B3AA1A34980F /* EditProposal.swift */,
+				455CCF763E8CA322F7F5A2C0 /* AgentSkills.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		C4B5E354E1E6B460EC3FD181 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				435F65CA13716F4885AE84A8 /* WinureChatCutApp.swift */,
+				758459608186C472B24442B7 /* ProjectHome.swift */,
+				06F3602F738C222C2501E405 /* MediaLibraryPane.swift */,
+				7013BF34B14AB093FE09BA6B /* TrackStrip.swift */,
+				87B1E189B008295FF2DEE793 /* EditorInspector.swift */,
+				0A02AB0EB99313DFBD49AFBF /* AgentPanel.swift */,
+				19B0E47B302611586295A56B /* AudioWaveform.swift */,
+				5267A4B1A8E8A6CD2D083868 /* FinalCutExport.swift */,
+				FA072D26BB1F27C0E1E6477C /* AntigravityAgent.swift */,
+				BB6FCCAEC4D430D2872A2D06 /* CodexAgent.swift */,
+				06E25386BEE2D993F590E2EE /* CodexProcess.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		F3896591906DB7EF2516F617 /* MCP */ = {
+			isa = PBXGroup;
+			children = (
+				9DC4F8659C1D4322DE2B2D9F /* MCP.swift */,
+			);
+			path = MCP;
+			sourceTree = "<group>";
+		};
+		8C8D256A52A0C84F3C70B71B /* Supervisor */ = {
+			isa = PBXGroup;
+			children = (
+				F3AF76B5983374DA7C01B08A /* CodexSupervisor.c */,
+			);
+			path = Supervisor;
+			sourceTree = "<group>";
+		};
+		9CDF3A83F6BA21A8454B9ABC /* SmokeTests */ = {
+			isa = PBXGroup;
+			children = (
+				6EB033E592E108911BAF547A /* Smoke.swift */,
+				EE4D5F071D73EBD9B83BD9D0 /* TimelineDragSmoke.swift */,
+				24FF32003D613E02A06D7C35 /* CodexSmoke.swift */,
+			);
+			path = SmokeTests;
+			sourceTree = "<group>";
+		};
+		FAEA0D393CD7EC0808C8B457 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				8062AF002EEADF5758606A8A /* Info.plist */,
+				CCB07A2DF04644A98489F533 /* WinureChatCut.icns */,
+				1D9EAAB709A54695127841CA /* Skills */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		B04662FAE29244DD82703609 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				73E26356B4A1AD1FAF3CCC20 /* WinureChatCut.app */,
+				0A31684561222756A41A8F0F /* winurechatcut-mcp */,
+				5F1B649A0C7C7D360F4E10D9 /* winurechatcut-codex-supervisor */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		E6EE8E46B895DA6CE5F200C0 /* WinureChatCut */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 78710F260D3DA51D50220AFC /* Build configuration list for PBXNativeTarget "WinureChatCut" */;
+			buildPhases = (
+				A3BFB6705C396F4EAF87C482 /* Sources */,
+				4E19D870D4500A4DDCE13C42 /* Frameworks */,
+				74E95F2D4A3A7899D2FC3FE5 /* Resources */,
+				B57618079B3B9B07F1E7B245 /* Embed Helpers */,
+				F3E030ED7C904D20AAD1C32B /* Bundle Whisper & Compat Symlink */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				E5E4A547E44DEB9D342AC643 /* PBXTargetDependency */,
+				D4E697B10C22BE2C33311B9E /* PBXTargetDependency */,
+			);
+			name = WinureChatCut;
+			productName = WinureChatCut;
+			productReference = 73E26356B4A1AD1FAF3CCC20 /* WinureChatCut.app */;
+			productType = "com.apple.product-type.application";
+		};
+		4A895575D7E31BC4E249F39A /* winurechatcut-mcp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 90FFD922826BA06F0B0D5079 /* Build configuration list for PBXNativeTarget "winurechatcut-mcp" */;
+			buildPhases = (
+				E2409A22883CBA0E35A21E2F /* Sources */,
+				ADDD02DB4FE7AF0579DE0070 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "winurechatcut-mcp";
+			productName = "winurechatcut-mcp";
+			productReference = 0A31684561222756A41A8F0F /* winurechatcut-mcp */;
+			productType = "com.apple.product-type.tool";
+		};
+		7FEF1797E5ED9767288A4582 /* winurechatcut-codex-supervisor */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A573B2206B3914238C1284E9 /* Build configuration list for PBXNativeTarget "winurechatcut-codex-supervisor" */;
+			buildPhases = (
+				19265A071135DCFFEC61F865 /* Sources */,
+				7D356A46CA63A2EF8091C1D1 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "winurechatcut-codex-supervisor";
+			productName = "winurechatcut-codex-supervisor";
+			productReference = 5F1B649A0C7C7D360F4E10D9 /* winurechatcut-codex-supervisor */;
+			productType = "com.apple.product-type.tool";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		6C2879E15EB9A5EE4D40B212 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = 995F80DECFDD50E8EDB106A2 /* Build configuration list for PBXProject "WinureChatCut" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				"zh-Hans",
+				Base,
+			);
+			mainGroup = 2380F8FB932F1BBEA077512D;
+			productRefGroup = B04662FAE29244DD82703609 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				E6EE8E46B895DA6CE5F200C0 /* WinureChatCut */,
+				4A895575D7E31BC4E249F39A /* winurechatcut-mcp */,
+				7FEF1797E5ED9767288A4582 /* winurechatcut-codex-supervisor */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		74E95F2D4A3A7899D2FC3FE5 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2069E7DA44297C7B23D96537 /* WinureChatCut.icns */,
+				95695AE9485F2ABA317B0BE9 /* Skills */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		F3E030ED7C904D20AAD1C32B /* Bundle Whisper & Compat Symlink */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle Whisper & Compat Symlink";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "set -euo pipefail\nHELPERS_DIR=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Contents/Helpers\"\nRESOURCES_DIR=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Contents/Resources\"\nmkdir -p \"${HELPERS_DIR}\" \"${RESOURCES_DIR}\"\nif [[ -x \"${SRCROOT}/Vendor/whisper/whisper-cli\" ]]; then\n  cp -f \"${SRCROOT}/Vendor/whisper/whisper-cli\" \"${HELPERS_DIR}/whisper-cli\"\n  chmod +x \"${HELPERS_DIR}/whisper-cli\"\n  codesign --force --sign \"${EXPANDED_CODE_SIGN_IDENTITY:--}\" \"${HELPERS_DIR}/whisper-cli\"\nfi\nif compgen -G \"${SRCROOT}/Vendor/whisper/models/*.bin\" > /dev/null; then\n  mkdir -p \"${RESOURCES_DIR}/Models\"\n  cp -f \"${SRCROOT}/Vendor/whisper/models/\"*.bin \"${RESOURCES_DIR}/Models/\"\nfi\nln -sf winurechatcut-mcp \"${HELPERS_DIR}/openchatcut-mcp\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A3BFB6705C396F4EAF87C482 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3B99D3BD344D46B8253AF253 /* Timeline.swift */,
+				49B846572D66E670710316DB /* ProjectMedia.swift */,
+				8A3EE2CD48984AC7E413BCA1 /* StoragePaths.swift */,
+				AC24B2F89FC4CB0A36DBE009 /* ProjectDocument.swift */,
+				164749968C8C90DF8C8A778E /* TimelineEditing.swift */,
+				468F16F1726B47188991769F /* StillImage.swift */,
+				0973BACE4296E3DD5A9BEF5F /* ProjectLibrary.swift */,
+				8F1FFD8A5F3177F343361E98 /* MediaAnalysis.swift */,
+				0BA508B79E6A3CC3C61DC6AD /* SpeechCaptions.swift */,
+				AD409550C3B0FF52DBBA5F10 /* LiveMCPBridge.swift */,
+				BECF1F283D92FC4B6038A8DD /* EditProposal.swift */,
+				8A7AE7C8E64225E905D44319 /* AgentSkills.swift */,
+				B5B5204B68C87AA298839607 /* WinureChatCutApp.swift */,
+				D5BF6E94ECB74AA37A9409FA /* ProjectHome.swift */,
+				C7262FF9588A1EDA8420475D /* MediaLibraryPane.swift */,
+				54DC509FF8F792FEA6A6C0CE /* TrackStrip.swift */,
+				9335A6DD7E4979C6E15A9C29 /* EditorInspector.swift */,
+				7C06AE5093DC420DB68C4B6B /* AgentPanel.swift */,
+				43412AEE1E6C03531E684DEB /* AudioWaveform.swift */,
+				3456599230F351526F7C5D7C /* FinalCutExport.swift */,
+				390522214A2731137D45F45C /* AntigravityAgent.swift */,
+				73D650B589FA65050F59575C /* CodexAgent.swift */,
+				00BA3179448E44A0D35C28A0 /* CodexProcess.swift */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E2409A22883CBA0E35A21E2F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6801AAC23FC8C05175B9A2A3 /* Timeline.swift */,
+				A5BA799A934F951ABD03DCA5 /* ProjectMedia.swift */,
+				03DE77CD9A6F6DD963ECDAF7 /* StoragePaths.swift */,
+				40C98904A4BFB934278394EA /* ProjectDocument.swift */,
+				43014462D2D0B5614D50787E /* TimelineEditing.swift */,
+				782EF6F0FFBFD02A53B5EB68 /* StillImage.swift */,
+				2DC5B70B16A940E065F88228 /* ProjectLibrary.swift */,
+				5D68C17A47EA4DBB141F9A9E /* MediaAnalysis.swift */,
+				407E37A0AB037456C917BA7F /* SpeechCaptions.swift */,
+				55D5140D964AD6359CF78458 /* LiveMCPBridge.swift */,
+				65A4B6D25DE1286CF14C1755 /* EditProposal.swift */,
+				5AE1BE9CD615DBCDD7F70AA7 /* AgentSkills.swift */,
+				D2A1CB81F6BFB4ED2F1FA165 /* MCP.swift */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		19265A071135DCFFEC61F865 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B5BD5E6740AAF0F4922E769A /* CodexSupervisor.c */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		E5E4A547E44DEB9D342AC643 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 4A895575D7E31BC4E249F39A /* winurechatcut-mcp */;
+			targetProxy = 66F8339D7FF970DC389DCFA4 /* PBXContainerItemProxy */;
+		};
+		D4E697B10C22BE2C33311B9E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 7FEF1797E5ED9767288A4582 /* winurechatcut-codex-supervisor */;
+			targetProxy = 7B4FB00C4F20C32DE8F97659 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		79D3FC39D0DC178738200568 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		E5DCA1CBAC3AE675F2B1F2DD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = "$(ARCHS_STANDARD)";
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				ONLY_ACTIVE_ARCH = NO;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		D43E263FC731A02AEF70C083 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.openchatcut.native-macos";
+				PRODUCT_MODULE_NAME = WinureChatCut;
+				PRODUCT_NAME = WinureChatCut;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+			};
+			name = Debug;
+		};
+		865E43BFA6F2FB230F4CDA83 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.openchatcut.native-macos";
+				PRODUCT_MODULE_NAME = WinureChatCut;
+				PRODUCT_NAME = WinureChatCut;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+			};
+			name = Release;
+		};
+		937C67EA748F55DA0E6E3797 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_MODULE_NAME = WinureChatCutMCP;
+				PRODUCT_NAME = "winurechatcut-mcp";
+			};
+			name = Debug;
+		};
+		19A333E68760AF84F09072D9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_MODULE_NAME = WinureChatCutMCP;
+				PRODUCT_NAME = "winurechatcut-mcp";
+			};
+			name = Release;
+		};
+		487D7AD20FD4210958509819 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				OTHER_CFLAGS = (
+					"-Wall",
+					"-Wextra",
+					"-Werror",
+				);
+				PRODUCT_NAME = "winurechatcut-codex-supervisor";
+			};
+			name = Debug;
+		};
+		295EB49A60D8F01D9B741F20 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GCC_OPTIMIZATION_LEVEL = 2;
+				OTHER_CFLAGS = (
+					"-Wall",
+					"-Wextra",
+					"-Werror",
+				);
+				PRODUCT_NAME = "winurechatcut-codex-supervisor";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		995F80DECFDD50E8EDB106A2 /* Build configuration list for PBXProject "WinureChatCut" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				79D3FC39D0DC178738200568 /* Debug */,
+				E5DCA1CBAC3AE675F2B1F2DD /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		78710F260D3DA51D50220AFC /* Build configuration list for PBXNativeTarget "WinureChatCut" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D43E263FC731A02AEF70C083 /* Debug */,
+				865E43BFA6F2FB230F4CDA83 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		90FFD922826BA06F0B0D5079 /* Build configuration list for PBXNativeTarget "winurechatcut-mcp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				937C67EA748F55DA0E6E3797 /* Debug */,
+				19A333E68760AF84F09072D9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A573B2206B3914238C1284E9 /* Build configuration list for PBXNativeTarget "winurechatcut-codex-supervisor" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				487D7AD20FD4210958509819 /* Debug */,
+				295EB49A60D8F01D9B741F20 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 6C2879E15EB9A5EE4D40B212 /* Project object */;
+}

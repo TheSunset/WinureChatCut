@@ -100,7 +100,7 @@ enum CodexSmoke {
 
     @MainActor
     private static func verifySkill(executable: URL, root: URL, supervisor: URL) async throws {
-        let skills = AgentSkills(directory: URL(fileURLWithPath: "Skills", isDirectory: true))
+        let skills = AgentSkills(directory: URL(fileURLWithPath: "Resources/Skills", isDirectory: true))
         precondition(skills.entries.count == 5 && skills.select("", for: "去掉口癖")?.id == "talking-head")
         precondition(skills.select("", for: "改成9:16竖屏")?.id == "vertical-reframe")
         precondition((try? skills.read("talking-head", reference: "../manifest.json")) == nil)
