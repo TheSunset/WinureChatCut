@@ -109,6 +109,8 @@ struct Editor: View {
     @Environment(\.openWindow) private var openWindow
     @AppStorage("editorShowsAgent") private var showAgent = true
     @AppStorage("editorShowsInspector") private var showInspector = false
+    @AppStorage("linkedSelection") private var linkedSelection = true
+    @AppStorage("autoSplitVideoAudio") private var autoSplitVideoAudio = true
     @Binding var document: ProjectDocument
     var fileURL: URL? = nil
 
@@ -143,9 +145,6 @@ struct Editor: View {
     @State private var sourceEditPoint = 0.0
     @State private var dragProject = UUID()
     @State private var playheadBeforeRefresh = 0.0
-    @State private var timelineHeight: CGFloat = 285
-    @State private var editorHeight: CGFloat = 760
-    @GestureState private var timelineDrag: CGFloat = 0
 
     private var selection: Clip.ID? {
         get { document.clips.first { selectedClips.contains($0.id) }?.id }
@@ -194,21 +193,21 @@ struct Editor: View {
     var body: some View {
         HSplitView {
             if showAgent { agentPanel }
-            VStack(spacing: 0) {
+            VSplitView {
                 HSplitView {
                     libraryPane
                     previewPanel
                     if showInspector { inspectorPane }
                 }
-                timelineDivider
-                timelinePane.frame(height: clampedTimelineHeight(timelineHeight + timelineDrag))
+                .frame(minHeight: 240, maxHeight: .infinity)
+                timelinePane
+                    .frame(minHeight: 165, idealHeight: 280, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minHeight: 520)
         .background(StudioPalette.canvas)
         .preferredColorScheme(.dark)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { editorHeight = $0 }
         .toolbar { controls }
         .disabled(busy)
         .overlay(alignment: .bottomTrailing) {
@@ -337,6 +336,8 @@ struct Editor: View {
             addMarker: addMarkerAtPlayhead,
             deleteMarker: { id in change { $0.markers?.removeAll { $0.id == id } } },
             rippleAllTracks: $rippleAllTracks,
+            linkedSelection: $linkedSelection,
+            autoSplitVideoAudio: $autoSplitVideoAudio,
             playbackRate: playbackRate,
             setPlaybackRate: { rate in
                 playbackRate = rate
@@ -364,6 +365,8 @@ struct Editor: View {
             split: { split() },
             splitAt: { id, time in split(id: id, at: time) },
             transcribeClip: { clip in recognize(clip, language: "auto", createCaptions: true) },
+            detachAudio: detachAudio,
+            unlinkClip: unlinkClip,
             command: runTimelineCommand,
             dropMedia: dropMedia,
             dropFiles: dropFilesOnTrack,
@@ -377,29 +380,6 @@ struct Editor: View {
             setTrackName: setTrackName,
             removeTrack: removeTrack
         )
-    }
-
-    private func clampedTimelineHeight(_ height: CGFloat) -> CGFloat {
-        min(max(150, editorHeight - 280), max(150, height))
-    }
-
-    private var timelineDivider: some View {
-        Rectangle()
-            .fill(StudioPalette.panel)
-            .overlay { Divider().overlay(StudioPalette.border) }
-            .overlay {
-                Capsule().fill(Color.secondary.opacity(0.45)).frame(width: 36, height: 3)
-            }
-            .frame(height: 8)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .updating($timelineDrag) { value, delta, _ in delta = -value.translation.height }
-                    .onEnded { value in
-                        timelineHeight = clampedTimelineHeight(timelineHeight - value.translation.height)
-                    }
-            )
-            .help("上下拖动调整时间线高度")
     }
 
     private var agentPanel: some View {
@@ -1010,12 +990,20 @@ struct Editor: View {
         if document.effectiveCanvas.isPortrait, target > 0, clip.verticalBlurFill == nil {
             clip.verticalBlurFill = true
         }
-        guard let next = TimelineEditing.place([clip], on: placed, operation: operation) else {
+        let incoming: [Clip]
+        if autoSplitVideoAudio, target > 0, trackStates[-1]?.locked != true,
+           let pair = clip.detachedAudioPair(audioLane: -1) {
+            incoming = [pair.video, pair.audio]
+        } else {
+            incoming = [clip]
+        }
+        guard let next = TimelineEditing.place(incoming, on: placed, operation: operation) else {
             error = "无法在该时间放置片段。"
             return false
         }
         guard change({ $0.clips = next }) else { return false }
-        selection = clip.id
+        selectedClips = linkedSelection ? Set(incoming.map(\.id)) : [incoming[0].id]
+        selectedCaptionID = nil
         return true
     }
 
@@ -1109,13 +1097,33 @@ struct Editor: View {
         let items = sources + clips
         let canAppend = toTimeline && clips.allSatisfy { trackStates[$0.track]?.locked != true }
         let isPortrait = document.effectiveCanvas.isPortrait
-        let inserted = canAppend ? clips.map { source -> Clip in
-            var clip = source
-            clip.id = UUID()
-            clip.position = nil
-            if isPortrait, clip.track > 0, clip.verticalBlurFill == nil { clip.verticalBlurFill = true }
-            return clip
-        } : []
+        let placedExisting = Timeline.positioned(document.clips)
+        var videoEnd = placedExisting.filter { $0.track == 1 }.map { ($0.position ?? 0) + $0.length }.max() ?? 0
+        var audioEnd = placedExisting.filter { $0.track == -1 }.map { ($0.position ?? 0) + $0.length }.max() ?? 0
+        var inserted: [Clip] = []
+        if canAppend {
+            for source in clips {
+                var clip = source
+                clip.id = UUID()
+                if clip.track > 0 {
+                    clip.position = videoEnd
+                    if isPortrait, clip.verticalBlurFill == nil { clip.verticalBlurFill = true }
+                    if autoSplitVideoAudio, trackStates[-1]?.locked != true,
+                       let pair = clip.detachedAudioPair(audioLane: -1) {
+                        inserted.append(pair.video)
+                        inserted.append(pair.audio)
+                        audioEnd = max(audioEnd, videoEnd + pair.audio.length)
+                    } else {
+                        inserted.append(clip)
+                    }
+                    videoEnd += clip.length
+                } else {
+                    clip.position = audioEnd
+                    inserted.append(clip)
+                    audioEnd += clip.length
+                }
+            }
+        }
         if change({ project in
             project.media = items
             if let activeBin, let index = project.mediaBins?.firstIndex(where: { $0.id == activeBin }) {
@@ -1128,13 +1136,49 @@ struct Editor: View {
         if toTimeline && !canAppend { error = "素材已导入。目标轨道已锁定，请解锁后添加到时间线。" }
     }
 
+    private func detachAudio(_ clip: Clip) {
+        let placed = Timeline.positioned(document.clips)
+        guard let index = placed.firstIndex(where: { $0.id == clip.id }),
+              trackStates[placed[index].track]?.locked != true,
+              trackStates[-1]?.locked != true,
+              let pair = placed[index].detachedAudioPair(audioLane: -1) else {
+            error = "该片段没有可分离的音轨，或目标轨道已锁定。"
+            return
+        }
+        var next = placed
+        next[index] = pair.video
+        next.append(pair.audio)
+        if change({ $0.clips = next }) {
+            selectedClips = linkedSelection ? [pair.video.id, pair.audio.id] : [pair.audio.id]
+        }
+    }
+
+    private func unlinkClip(_ clip: Clip) {
+        guard let group = clip.linkGroupID else { return }
+        change { project in
+            for idx in project.clips.indices where project.clips[idx].linkGroupID == group {
+                project.clips[idx].linkGroupID = nil
+            }
+        }
+        selectedClips = [clip.id]
+    }
+
     private func selectClip(_ id: Clip.ID, extending: Bool) {
         selectedCaptionID = nil
-        if extending {
-            if selectedClips.contains(id) { selectedClips.remove(id) }
-            else { selectedClips.insert(id) }
+        let bypassLink = NSEvent.modifierFlags.contains(.option)
+        let targetIDs: Set<Clip.ID>
+        if linkedSelection, !bypassLink,
+           let clicked = document.clips.first(where: { $0.id == id }),
+           let group = clicked.linkGroupID {
+            targetIDs = Set(document.clips.filter { $0.linkGroupID == group }.map(\.id))
         } else {
-            selection = id
+            targetIDs = [id]
+        }
+        if extending {
+            if selectedClips.contains(id) { selectedClips.subtract(targetIDs) }
+            else { selectedClips.formUnion(targetIDs) }
+        } else {
+            selectedClips = targetIDs
         }
     }
 
@@ -1312,18 +1356,27 @@ struct Editor: View {
         if !selectedClips.contains(edit.id) { selection = edit.id }
         guard placed[index] != edit else { return }
         let before = placed[index]
+        let deltaPos = (edit.position ?? 0) - (before.position ?? 0)
+        let deltaStart = edit.start - before.start
+        let deltaEnd = edit.end - before.end
         if selectedClips.count > 1, before.start == edit.start, before.end == edit.end {
-            let delta = (edit.position ?? 0) - (before.position ?? 0)
             let laneShift = edit.track - before.track
             for i in placed.indices where selectedClips.contains(placed[i].id) && i != index {
                 let originalTrack = placed[i].track
-                let track = originalTrack + laneShift
-                guard (originalTrack > 0) == (track > 0), lanes.contains(track) else {
-                    error = "这些片段无法一起移动到目标轨道。"
-                    return
+                placed[i].position = max(0, (placed[i].position ?? 0) + deltaPos)
+                if laneShift != 0, (originalTrack > 0) == (before.track > 0) {
+                    let track = originalTrack + laneShift
+                    if (originalTrack > 0) == (track > 0), lanes.contains(track), trackStates[track]?.locked != true {
+                        placed[i].lane = track
+                    }
                 }
-                placed[i].position = (placed[i].position ?? 0) + delta
-                if laneShift != 0 { placed[i].lane = track }
+                guard placed[i].isValid else { return }
+            }
+        } else if linkedSelection, let group = before.linkGroupID, (abs(deltaStart) > 0.0001 || abs(deltaEnd) > 0.0001 || abs(deltaPos) > 0.0001) {
+            for i in placed.indices where i != index && placed[i].linkGroupID == group && trackStates[placed[i].track]?.locked != true {
+                placed[i].position = max(0, (placed[i].position ?? 0) + deltaPos)
+                placed[i].start = max(0, min(placed[i].duration - 0.03, placed[i].start + deltaStart))
+                placed[i].end = min(placed[i].duration, max(placed[i].start + 0.03, placed[i].end + deltaEnd))
                 guard placed[i].isValid else { return }
             }
         }
@@ -1522,13 +1575,17 @@ struct Editor: View {
             }
             .max(by: { $0.track < $1.track })?.id
         guard let targetID else { return }
-        guard let result = TimelineEditing.split(
-            placed, id: targetID, at: cursor, fps: document.effectiveCanvas.fps
+        guard let result = TimelineEditing.splitLinked(
+            placed, id: targetID, at: cursor, fps: document.effectiveCanvas.fps,
+            linked: linkedSelection, lockedTracks: lockedLanes
         ) else {
             error = "请先把播放头移动到片段内部。"
             return
         }
-        if change({ $0.clips = result.clips }) { selection = result.right.id }
+        if change({ $0.clips = result.clips }) {
+            selectedClips = Set(result.rightIDs)
+            selectedCaptionID = nil
+        }
     }
 
     private func rippleTrimAtPlayhead(trimHead: Bool) {

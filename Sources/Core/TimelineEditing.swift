@@ -52,6 +52,41 @@ enum TimelineEditing {
         return (result, right)
     }
 
+    /// Splits a clip and (optionally) any unlocked sibling clips sharing the same `linkGroupID` at `time`,
+    /// assigning a fresh shared `linkGroupID` to the right-hand fragments so they remain synchronized.
+    static func splitLinked(
+        _ clips: [Clip],
+        id: Clip.ID,
+        at time: Double,
+        fps: Int = 30,
+        linked: Bool = true,
+        lockedTracks: Set<Int> = []
+    ) -> (clips: [Clip], rightIDs: [Clip.ID])? {
+        guard let anchor = clips.first(where: { $0.id == id }) else { return nil }
+        let targets: [Clip]
+        if linked, let group = anchor.linkGroupID {
+            targets = clips.filter { $0.linkGroupID == group && !lockedTracks.contains($0.track) }
+        } else {
+            targets = [anchor]
+        }
+        var current = clips
+        var rightIDs: [Clip.ID] = []
+        let rightGroup = anchor.linkGroupID != nil ? UUID() : nil
+        for target in targets {
+            guard let splitResult = split(current, id: target.id, at: time, fps: fps) else {
+                if target.id == id { return nil }
+                continue
+            }
+            current = splitResult.clips
+            if let rightGroup, let idx = current.firstIndex(where: { $0.id == splitResult.right.id }) {
+                current[idx].linkGroupID = rightGroup
+            }
+            rightIDs.append(splitResult.right.id)
+        }
+        guard !rightIDs.isEmpty else { return nil }
+        return (current, rightIDs)
+    }
+
     static func cut(_ ranges: [CutRange], from clip: Clip, in clips: [Clip],
                     ripple: Bool, rippleAllTracks: Bool = false, lockedTracks: Set<Int> = []) -> [Clip]? {
         let start = clip.position ?? 0
@@ -135,27 +170,32 @@ enum TimelineEditing {
         switch operation {
         case .append: return existing + incoming
         case .insert:
-            guard let clip = incoming.first, incoming.count == 1, let position = clip.position else { return nil }
-            var result: [Clip] = []
-            for item in existing {
-                let start = item.position ?? 0
-                let end = start + item.length
-                guard item.track == clip.track, end > position else {
-                    result.append(item)
-                    continue
+            var current = existing
+            for clip in incoming {
+                guard let position = clip.position else { return nil }
+                var next: [Clip] = []
+                for item in current {
+                    let start = item.position ?? 0
+                    let end = start + item.length
+                    guard item.track == clip.track, end > position else {
+                        next.append(item)
+                        continue
+                    }
+                    var right = item
+                    if start < position {
+                        guard let left = fragment(item, from: start, to: position),
+                              let remainder = fragment(item, from: position, to: end, newIdentity: true) else { return nil }
+                        next.append(left)
+                        right = remainder
+                    }
+                    right.position = (right.position ?? 0) + clip.length
+                    guard right.isValid else { return nil }
+                    next.append(right)
                 }
-                var right = item
-                if start < position {
-                    guard let left = fragment(item, from: start, to: position),
-                          let remainder = fragment(item, from: position, to: end, newIdentity: true) else { return nil }
-                    result.append(left)
-                    right = remainder
-                }
-                right.position = (right.position ?? 0) + clip.length
-                guard right.isValid else { return nil }
-                result.append(right)
+                next.append(clip)
+                current = next
             }
-            return result + incoming
+            return current
         case .overwrite:
             let cuts = Dictionary(grouping: incoming, by: \.track)
             var result: [Clip] = []

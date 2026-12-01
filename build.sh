@@ -33,6 +33,9 @@ supervisor="$app/Contents/Helpers/winurechatcut-codex-supervisor"
 xcrun lipo "$executable" -verify_arch arm64 x86_64
 xcrun lipo "$helper" -verify_arch arm64 x86_64
 xcrun lipo "$supervisor" -verify_arch arm64 x86_64
+if [[ -x "$app/Contents/Helpers/whisper-cli" ]]; then
+    xcrun lipo "$app/Contents/Helpers/whisper-cli" -verify_arch arm64 x86_64
+fi
 
 # Ensure ad-hoc deep signature is valid after helper bundling
 codesign --force --sign - "$helper"

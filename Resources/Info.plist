@@ -3,11 +3,12 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleExecutable</key><string>WinureChatCut</string>
-  <key>CFBundleIdentifier</key><string>dev.openchatcut.native-macos</string>
+  <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
   <key>CFBundleName</key><string>WinureChatCut</string>
   <key>CFBundleDisplayName</key><string>WinureChatCut</string>
   <key>CFBundleIconFile</key><string>WinureChatCut.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
   <key>CFBundleShortVersionString</key><string>1.0.0</string>
   <key>CFBundleVersion</key><string>30</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
@@ -23,12 +24,19 @@
     <key>LSItemContentTypes</key><array><string>dev.winurechatcut.project-package</string></array>
   </dict></array>
   <key>UTExportedTypeDeclarations</key>
-  <array><dict>
-    <key>UTTypeIdentifier</key><string>dev.winurechatcut.project-package</string>
-    <key>UTTypeDescription</key><string>WinureChatCut Project Package</string>
-    <key>UTTypeConformsTo</key><array><string>com.apple.package</string><string>public.content</string></array>
-    <key>UTTypeTagSpecification</key>
-    <dict><key>public.filename-extension</key><array><string>winurecut</string></array></dict>
-  </dict></array>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>dev.winurechatcut.project-package</string>
+      <key>UTTypeDescription</key><string>WinureChatCut Project Package</string>
+      <key>UTTypeConformsTo</key><array><string>com.apple.package</string><string>public.content</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>winurecut</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>dev.winurechatcut.media-drag</string>
+      <key>UTTypeDescription</key><string>WinureChatCut Media Drag Item</string>
+      <key>UTTypeConformsTo</key><array><string>public.json</string><string>public.data</string></array>
+    </dict>
+  </array>
 </dict>
 </plist>

@@ -41,6 +41,18 @@ enum TimelineDragSmoke {
         precondition(overwritten[1].position == 11 && overwritten[1].start == 8)
         precondition(overwritten[2] == audio && overwritten.last == source)
         precondition(Set(overwritten.map(\.id)).count == overwritten.count)
-        print("Timeline edit rules passed: trim, snapping, compatible moves, split, insert and overwrite.")
+
+        // Verify automatic video/audio detachment + linked split synchronization
+        var avClip = Clip(url: clip.url, duration: 20, start: 0, end: 10, position: 0, lane: 1, hasAudio: true)
+        avClip.volume = 0.9
+        let pair = avClip.detachedAudioPair(audioLane: -1)!
+        precondition(pair.video.volume == 0 && pair.audio.track == -1 && pair.audio.volume == 0.9)
+        precondition(pair.video.linkGroupID != nil && pair.video.linkGroupID == pair.audio.linkGroupID)
+        let linkedSplit = TimelineEditing.splitLinked([pair.video, pair.audio], id: pair.video.id, at: 4, fps: 30, linked: true)!
+        precondition(linkedSplit.clips.count == 4 && linkedSplit.rightIDs.count == 2)
+        let rightClips = linkedSplit.clips.filter { linkedSplit.rightIDs.contains($0.id) }
+        precondition(rightClips.count == 2 && rightClips[0].linkGroupID == rightClips[1].linkGroupID && rightClips[0].linkGroupID != pair.video.linkGroupID)
+
+        print("Timeline edit rules passed: trim, snapping, compatible moves, split, insert, overwrite, and linked A/V split.")
     }
 }

@@ -191,6 +191,8 @@ struct Clip: Codable, Identifiable, Hashable {
     var position: Double?
     var lane: Int?
     var audioOnly: Bool?
+    var hasAudio: Bool?
+    var linkGroupID: UUID?
     var volume: Double?
     var opacity: Double?
     var zoom: Double?
@@ -230,6 +232,37 @@ struct Clip: Codable, Identifiable, Hashable {
             list.append("模糊背景")
         }
         return list
+    }
+
+    var canDetachAudio: Bool {
+        track > 0 && audioOnly != true && hasAudio != false && (volume ?? 1) > 0.0001
+    }
+
+    /// Splits a video clip with embedded audio into a muted video clip + an aligned audio-only clip sharing a linkGroupID.
+    func detachedAudioPair(audioLane: Int = -1) -> (video: Clip, audio: Clip)? {
+        guard canDetachAudio else { return nil }
+        let group = linkGroupID ?? UUID()
+        var videoPart = self
+        let originalVolume = volume
+        videoPart.volume = 0
+        videoPart.linkGroupID = group
+
+        var audioPart = self
+        audioPart.id = UUID()
+        audioPart.lane = audioLane
+        audioPart.audioOnly = true
+        audioPart.hasAudio = true
+        audioPart.linkGroupID = group
+        audioPart.volume = originalVolume
+        audioPart.opacity = nil
+        audioPart.zoom = nil
+        audioPart.zoomEnd = nil
+        audioPart.colorFilter = nil
+        audioPart.exposure = nil
+        audioPart.contrast = nil
+        audioPart.saturation = nil
+        audioPart.verticalBlurFill = nil
+        return (videoPart, audioPart)
     }
 
     var isValid: Bool {
@@ -513,7 +546,8 @@ struct Timeline {
         let duration = try await asset.load(.duration)
         let end = CMTimeMinimum(range.end, duration).seconds
         let clip = Clip(url: url, duration: end, start: max(0, range.start.seconds), end: end,
-                        lane: video == nil ? -1 : nil, audioOnly: video == nil ? true : nil)
+                        lane: video == nil ? -1 : nil, audioOnly: video == nil ? true : nil,
+                        hasAudio: audio != nil)
         guard clip.isValid else { throw EditError.invalidClip(clip.name) }
         return clip
     }

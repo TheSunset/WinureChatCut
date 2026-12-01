@@ -8,6 +8,7 @@ DerivedData/
 *.xcuserstate
 xcuserdata/
 *.xcscmblueprint
+IDEWorkspaceChecks.plist
 
 # macOS metadata
 .DS_Store

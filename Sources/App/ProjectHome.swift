@@ -411,15 +411,33 @@ struct ProjectHome: View {
                 return
             }
             let canvas = await Self.detectCanvas(for: sources)
+            let autoSplit = UserDefaults.standard.object(forKey: "autoSplitVideoAudio") as? Bool ?? true
             var doc = ProjectDocument()
             doc.canvas = canvas == .landscape1080p ? nil : canvas
             doc.media = sources
-            doc.clips = sources.map { source in
+            var videoCursor = 0.0
+            var audioCursor = 0.0
+            var timelineClips: [Clip] = []
+            for source in sources {
                 var clip = source
                 clip.id = UUID()
-                clip.position = nil
-                return clip
+                if clip.track > 0 {
+                    clip.position = videoCursor
+                    if autoSplit, let pair = clip.detachedAudioPair(audioLane: -1) {
+                        timelineClips.append(pair.video)
+                        timelineClips.append(pair.audio)
+                        audioCursor = max(audioCursor, videoCursor + pair.audio.length)
+                    } else {
+                        timelineClips.append(clip)
+                    }
+                    videoCursor += clip.length
+                } else {
+                    clip.position = audioCursor
+                    timelineClips.append(clip)
+                    audioCursor += clip.length
+                }
             }
+            doc.clips = timelineClips
             let title = urls.first.map { $0.deletingPathExtension().lastPathComponent } ?? "未命名工程"
             perform { library in
                 let url = try library.create(doc, named: title)
@@ -693,45 +711,61 @@ private struct ProjectCard<Actions: View>: View {
     }
 
     private var preview: some View {
-        ZStack {
-            LinearGradient(colors: [Color(white: 0.13), Color(white: 0.07)], startPoint: .top, endPoint: .bottom)
-            if let thumbnail {
-                Image(decorative: thumbnail, scale: 1).resizable().scaledToFill()
-                    .blur(radius: 18).opacity(0.55)
-                Image(decorative: thumbnail, scale: 1).resizable().scaledToFit()
-            } else {
-                VStack(spacing: 6) {
-                    Image(systemName: summary?.clipCount == 0 ? "film.stack" : "film")
-                        .font(.system(size: 24, weight: .light))
-                    if summary?.clipCount == 0 { Text("空工程").font(.caption2) }
+        Color.clear
+            .aspectRatio(16.0 / 9, contentMode: .fit)
+            .background(
+                LinearGradient(colors: [Color(white: 0.13), Color(white: 0.07)], startPoint: .top, endPoint: .bottom)
+            )
+            .overlay {
+                if let thumbnail {
+                    Image(decorative: thumbnail, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                        .blur(radius: 18)
+                        .opacity(0.55)
                 }
-                .foregroundStyle(.secondary)
             }
-            if hovering {
-                Color.black.opacity(0.32)
-                Image(systemName: "play.fill")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.black)
-                    .frame(width: 40, height: 40)
-                    .background(StudioPalette.accent, in: Circle())
-                    .shadow(radius: 6)
+            .overlay {
+                if let thumbnail {
+                    Image(decorative: thumbnail, scale: 1)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    VStack(spacing: 6) {
+                        Image(systemName: summary?.clipCount == 0 ? "film.stack" : "film")
+                            .font(.system(size: 24, weight: .light))
+                        if summary?.clipCount == 0 { Text("空工程").font(.caption2) }
+                    }
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .overlay {
+                if hovering {
+                    ZStack {
+                        Color.black.opacity(0.32)
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.black)
+                            .frame(width: 40, height: 40)
+                            .background(StudioPalette.accent, in: Circle())
+                            .shadow(radius: 6)
+                    }
                     .transition(.opacity)
+                }
             }
-        }
-        .overlay(alignment: .topLeading) {
-            if let summary {
-                badge(summary.canvas.shortAspectLabel, icon: summary.canvas.isPortrait ? "rectangle.portrait" : "rectangle")
-                    .padding(8)
+            .overlay(alignment: .topLeading) {
+                if let summary {
+                    badge(summary.canvas.shortAspectLabel, icon: summary.canvas.isPortrait ? "rectangle.portrait" : "rectangle")
+                        .padding(8)
+                }
             }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if let summary, summary.duration > 0 {
-                badge(Self.timecode(summary.duration), icon: nil).padding(8)
+            .overlay(alignment: .bottomTrailing) {
+                if let summary, summary.duration > 0 {
+                    badge(Self.timecode(summary.duration), icon: nil).padding(8)
+                }
             }
-        }
-        .aspectRatio(16.0 / 9, contentMode: .fit)
-        .clipped()
-        .contentShape(Rectangle())
+            .clipped()
+            .contentShape(Rectangle())
     }
 
     private func badge(_ text: String, icon: String?) -> some View {

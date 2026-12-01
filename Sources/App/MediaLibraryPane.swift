@@ -4,12 +4,20 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct MediaDrag: Codable, Transferable {
+    static let utType = UTType(exportedAs: "dev.winurechatcut.media-drag")
     let project: UUID
     let source: Clip.ID
 
     static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "dev.winurechatcut.media-drag"))
+        CodableRepresentation(contentType: utType)
     }
+}
+
+@MainActor
+final class MediaDragSession {
+    static let shared = MediaDragSession()
+    var activeProject: UUID?
+    var activeClip: Clip?
 }
 
 struct MediaLibraryPane: View {
@@ -292,7 +300,19 @@ struct MediaLibraryPane: View {
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { selection = source.id; preview(source) }
             .onTapGesture { selection = source.id }
-            .draggable(MediaDrag(project: project, source: source.id))
+            .onDrag {
+                MediaDragSession.shared.activeProject = project
+                MediaDragSession.shared.activeClip = source
+                let drag = MediaDrag(project: project, source: source.id)
+                let provider = NSItemProvider()
+                if let data = try? JSONEncoder().encode(drag) {
+                    provider.registerDataRepresentation(forTypeIdentifier: MediaDrag.utType.identifier, visibility: .ownProcess) { completion in
+                        completion(data, nil)
+                        return nil
+                    }
+                }
+                return provider
+            }
             .accessibilityAction(named: Text("预览素材")) { preview(source) }
             .help("\(source.name)（双击打入出点预览，拖入时间线上轨）")
             .contextMenu {

@@ -1,5 +1,41 @@
+import AppKit
 import AVFoundation
 import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor
+private final class TimelineEventBridge: ObservableObject {
+    var onKeyDown: ((NSEvent) -> Bool)?
+    var onScrollWheel: ((NSEvent) -> Bool)?
+    private var keyMonitor: Any?
+    private var scrollMonitor: Any?
+
+    func install() {
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, self.onKeyDown?(event) == true else { return event }
+                return nil
+            }
+        }
+        if scrollMonitor == nil {
+            scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, self.onScrollWheel?(event) == true else { return event }
+                return nil
+            }
+        }
+    }
+
+    func uninstall() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+        if let scrollMonitor {
+            NSEvent.removeMonitor(scrollMonitor)
+            self.scrollMonitor = nil
+        }
+    }
+}
 
 struct TrackStrip: View {
     var clips: [Clip]
@@ -12,6 +48,8 @@ struct TrackStrip: View {
     var addMarker: () -> Void = {}
     var deleteMarker: (TimelineMarker.ID) -> Void = { _ in }
     @Binding var rippleAllTracks: Bool
+    @Binding var linkedSelection: Bool
+    @Binding var autoSplitVideoAudio: Bool
     var playbackRate: Double = 1.0
     var setPlaybackRate: (Double) -> Void = { _ in }
     var isRecordingVoiceover: Bool = false
@@ -29,6 +67,8 @@ struct TrackStrip: View {
     var split: () -> Void
     var splitAt: (Clip.ID, Double) -> Void
     var transcribeClip: (Clip) -> Void = { _ in }
+    var detachAudio: (Clip) -> Void = { _ in }
+    var unlinkClip: (Clip) -> Void = { _ in }
     var command: (TimelineCommand) -> Void
     var dropMedia: (MediaDrag, Int, Double) -> Bool
     var dropFiles: ([URL], Int, Double) -> Bool = { _, _, _ in false }
@@ -52,11 +92,14 @@ struct TrackStrip: View {
     @State private var trackName = ""
     @State private var blade = false
     @State private var dropLane: Int?
+    @State private var dropGhosts: [Clip] = []
     @FocusState private var timelineFocused: Bool
     @State private var preview: Clip?
     @State private var horizontalPosition = ScrollPosition(x: 0)
     @State private var horizontalOffset: CGFloat = 0
-    @State private var keyMonitor: Any?
+    @StateObject private var eventBridge = TimelineEventBridge()
+    @State private var isHoveringTimeline = false
+    @State private var pinchBaseScale: Double?
     @State private var showShortcuts = false
 
     private let headerWidth: CGFloat = 154
@@ -70,6 +113,7 @@ struct TrackStrip: View {
     private var lanes: [Int] {
         Set([1, -1]).union(clips.map(\.track)).union(extraLanes).union(trackStates.keys).union(trackNames.keys).sorted(by: >)
     }
+
     private var duration: Double {
         max(
             clips.map { ($0.position ?? 0) + $0.length }.max() ?? 0,
@@ -77,33 +121,47 @@ struct TrackStrip: View {
             markers.map(\.time).max() ?? 0
         )
     }
+
+    private var trackViewportWidth: CGFloat {
+        max(160, viewportWidth - headerWidth)
+    }
+
+    private var totalScrollDuration: Double {
+        max(duration + 12, Double(trackViewportWidth) / max(0.02, pointsPerSecond))
+    }
+
     private var editPoints: [Double] {
         Set([0] + clips.flatMap { clip in
             let start = clip.position ?? 0
             return [start, start + clip.length]
         } + captions.flatMap { [$0.start, $0.end] } + markers.map(\.time)).sorted()
     }
+
     private var contentWidth: Double {
         let previewEnd = max(preview.map { ($0.position ?? 0) + $0.length } ?? 0, captionDrag?.end ?? 0)
-        return max(viewportWidth - headerWidth, max(duration, previewEnd) * pointsPerSecond + 48)
+        return max(Double(trackViewportWidth), max(duration + 12, previewEnd + 6) * pointsPerSecond)
     }
 
     var body: some View {
+        let _ = syncEventBridge()
         VStack(spacing: 0) {
             toolbar
             Divider().overlay(StudioPalette.border)
             timelineRuler
             Divider().overlay(StudioPalette.border)
             timelineRows
+            Divider().overlay(StudioPalette.border)
+            zoomScrollbar
         }
         .background(StudioPalette.canvas)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
+        .onHover { isHoveringTimeline = $0 }
         .focusable()
         .focusEffectDisabled()
         .focused($timelineFocused)
-        .onKeyPress(phases: [.down, .repeat]) { handleKey($0) }
-        .onAppear { installKeyMonitor() }
-        .onDisappear { removeKeyMonitor() }
+        .onKeyPress(phases: [.down, .repeat]) { _ in .ignored }
+        .onAppear { installMonitors() }
+        .onDisappear { removeMonitors() }
         .alert("重命名轨道", isPresented: Binding(get: { renamingTrack != nil }, set: { if !$0 { renamingTrack = nil } })) {
             TextField("轨道名称", text: $trackName)
             Button("保存") { if let lane = renamingTrack { setTrackName(lane, trackName) }; renamingTrack = nil }
@@ -112,13 +170,15 @@ struct TrackStrip: View {
         }
     }
 
+    // MARK: - Clean Single-Row Toolbar
+
     private var toolbar: some View {
         HStack(spacing: 8) {
             Menu {
                 Button("新增视频轨", systemImage: "film") { addLane(video: true) }
                 Button("新增音频轨", systemImage: "waveform") { addLane(video: false) }
                 Divider()
-                Button("在播放头添加字幕", systemImage: "captions.bubble", action: addCaption)
+                Button("在播放头添加字幕（T）", systemImage: "captions.bubble", action: addCaption)
                 Button("在播放头添加标记（M）", systemImage: "flag", action: addMarker)
             } label: {
                 Image(systemName: "plus")
@@ -143,14 +203,24 @@ struct TrackStrip: View {
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .disabled(clips.isEmpty)
-                .help("在播放头切分片段（⌘B 或 ⌘K，未选中时自动切分播放头下方片段）")
+                .help("在播放头切分片段（⌘B 或 ⌘K）")
+
+            toolToggle(active: linkedSelection, icon: "link",
+                       help: linkedSelection ? "音视频联动已开启（同步选中/移动/切分/删除）" : "音视频联动已关闭（可独立编辑）") {
+                linkedSelection.toggle()
+            }
+
+            toolToggle(active: autoSplitVideoAudio, icon: "rectangle.split.1x2",
+                       help: autoSplitVideoAudio ? "视频上轨自动分离音视频（点击关闭）" : "视频上轨单轨合流（点击开启自动分离）") {
+                autoSplitVideoAudio.toggle()
+            }
 
             toolToggle(active: rippleAllTracks, icon: "arrow.left.to.line.compact",
-                       help: rippleAllTracks ? "全轨联动波纹已开启（剪辑时同步前移其他轨道）" : "单轨波纹模式（点击切换为全轨联动波纹）") {
+                       help: rippleAllTracks ? "全轨联动波纹已开启" : "单轨波纹模式") {
                 rippleAllTracks.toggle()
             }
 
-            toolToggle(active: snap, icon: "magnet", help: snap ? "磁吸对齐已开启（S）" : "磁吸对齐已关闭（S）") {
+            toolToggle(active: snap, icon: "scope", help: snap ? "磁吸对齐已开启（S）" : "磁吸对齐已关闭（S）") {
                 snap.toggle()
             }
 
@@ -217,7 +287,7 @@ struct TrackStrip: View {
                 Button("删除并留空（⌫）", role: .destructive) { command(.delete) }
                     .disabled(selection.isEmpty && selectedCaption == nil)
                 Button(rippleAllTracks ? "全轨波纹删除（⇧⌫）" : "本轨波纹删除（⇧⌫）") { command(.rippleDelete) }
-                    .disabled(selection.count != 1)
+                    .disabled(selection.isEmpty)
             }
             .labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize()
 
@@ -231,13 +301,9 @@ struct TrackStrip: View {
             .help(captionsVisible ? "隐藏画面字幕层" : "显示画面字幕层")
 
             Button("适合窗口", systemImage: "arrow.left.and.right") { fitToWindow() }
-            .disabled(duration == 0)
-            .labelStyle(.iconOnly).buttonStyle(.borderless)
-            .help("缩放时间线以适应窗口（⇧Z）")
-
-            Slider(value: Binding(get: { log(pointsPerSecond) }, set: { zoom(to: exp($0)) }),
-                   in: log(0.02)...log(260.0)) { Text("缩放") }
-                .frame(width: 84)
+                .disabled(duration == 0)
+                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                .help("缩放时间线以适应窗口（⌘0 或 ⇧Z）")
 
             Menu("轨道外观", systemImage: "eye.circle") {
                 Toggle("显示视频缩略帧", isOn: $showThumbnails)
@@ -274,30 +340,47 @@ struct TrackStrip: View {
         .help(help)
     }
 
+    // MARK: - Timeline Rows
+
     private var timelineRows: some View {
-        ScrollView(.vertical) {
-            HStack(alignment: .top, spacing: 0) {
-                trackHeaders
-                    .overlay(alignment: .trailing) { Divider().overlay(StudioPalette.border).allowsHitTesting(false) }
-                ScrollView(.horizontal) {
-                    VStack(spacing: 4) {
-                        captionLane
-                        ForEach(lanes, id: \.self) { lane in
-                            track(lane)
+        GeometryReader { geo in
+            ScrollView(.vertical) {
+                HStack(alignment: .center, spacing: 0) {
+                    trackHeaders
+                        .overlay(alignment: .trailing) { Divider().overlay(StudioPalette.border).allowsHitTesting(false) }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        VStack(spacing: 4) {
+                            captionLane
+                            ForEach(lanes, id: \.self) { lane in
+                                track(lane)
+                            }
+                        }
+                        .frame(width: contentWidth)
+                        .coordinateSpace(name: dragSpace)
+                        .overlay(alignment: .topLeading) { playhead }
+                    }
+                    .background { timeGrid }
+                    .scrollIndicators(.never, axes: .horizontal)
+                    .scrollPosition($horizontalPosition)
+                    .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.x }) { _, offset in
+                        if abs(offset - horizontalOffset) >= 0.5 {
+                            horizontalOffset = offset
                         }
                     }
-                    .frame(width: contentWidth)
-                    .background { timeGrid }
-                    .coordinateSpace(name: dragSpace)
-                    .overlay(alignment: .topLeading) { playhead }
+                    .gesture(
+                        MagnifyGesture()
+                            .onChanged { value in
+                                if pinchBaseScale == nil { pinchBaseScale = pointsPerSecond }
+                                let base = pinchBaseScale ?? pointsPerSecond
+                                zoom(to: min(260, max(0.02, base * value.magnification)))
+                            }
+                            .onEnded { _ in pinchBaseScale = nil }
+                    )
                 }
-                .scrollPosition($horizontalPosition)
-                .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.x }) { _, offset in
-                    horizontalOffset = offset
-                }
+                .frame(minHeight: geo.size.height, alignment: .center)
             }
         }
-        .frame(maxHeight: .infinity, alignment: .top)
+        .frame(maxHeight: .infinity)
         .accessibilityLabel("多轨时间线")
     }
 
@@ -390,6 +473,66 @@ struct TrackStrip: View {
         .help(label)
     }
 
+    // MARK: - Bottom Dual-Handle Zoom Scrollbar
+
+    private var zoomScrollbar: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Button {
+                    zoom(to: max(0.02, pointsPerSecond / 1.35))
+                } label: {
+                    Image(systemName: "minus.magnifyingglass").font(.system(size: 10.5))
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .help("缩小时间轴（⌘-）")
+
+                Spacer()
+                Text("拖圆点 / ⌘滚轮缩放")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary.opacity(0.75))
+                    .lineLimit(1)
+                Spacer()
+
+                Button {
+                    zoom(to: min(260, pointsPerSecond * 1.35))
+                } label: {
+                    Image(systemName: "plus.magnifyingglass").font(.system(size: 10.5))
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .help("放大时间轴（⌘=）")
+            }
+            .padding(.horizontal, 8)
+            .frame(width: headerWidth, height: 20)
+            .background(StudioPalette.panel)
+            .overlay(alignment: .trailing) { Divider().overlay(StudioPalette.border) }
+
+            TimelineZoomBar(
+                totalDuration: totalScrollDuration,
+                visibleWidth: Double(trackViewportWidth),
+                pointsPerSecond: pointsPerSecond,
+                horizontalOffset: Double(horizontalOffset),
+                onScroll: { newOffset in
+                    let clamped = max(0, newOffset)
+                    horizontalOffset = clamped
+                    horizontalPosition.scrollTo(x: clamped)
+                },
+                onZoomAndScroll: { newScale, newOffset in
+                    let clampedScale = min(260, max(0.02, newScale))
+                    let clampedOffset = max(0, newOffset)
+                    pointsPerSecond = clampedScale
+                    horizontalOffset = clampedOffset
+                    horizontalPosition.scrollTo(x: clampedOffset)
+                },
+                onDoubleClick: fitToWindow
+            )
+            .frame(height: 20)
+            .background(Color.black.opacity(0.24))
+        }
+        .frame(height: 20)
+    }
+
+    // MARK: - Navigation, Zoom & Event Monitors
+
     private func jumpToEdit(forward: Bool) {
         let current = currentTime()
         guard current.isFinite else { return }
@@ -402,49 +545,66 @@ struct TrackStrip: View {
 
     private func reveal(_ point: Double) {
         let x = point * pointsPerSecond
-        let visibleWidth = max(1, viewportWidth - headerWidth)
+        let visibleWidth = max(1, trackViewportWidth)
         if x < horizontalOffset || x > horizontalOffset + visibleWidth - 12 {
             horizontalPosition.scrollTo(x: max(0, x - visibleWidth * 0.25))
         }
     }
 
     private func zoom(to scale: Double) {
-        let anchor = currentTime() * pointsPerSecond - horizontalOffset
-        let visibleWidth = max(1, viewportWidth - headerWidth)
+        let clamped = min(260, max(0.02, scale))
+        let visibleWidth = max(1, Double(trackViewportWidth))
+        let anchor = currentTime() * pointsPerSecond - Double(horizontalOffset)
         let visibleAnchor = anchor.isFinite && (0...visibleWidth).contains(anchor)
-        let coordinate = visibleAnchor ? currentTime() : (horizontalOffset + visibleWidth / 2) / pointsPerSecond
-        pointsPerSecond = scale
-        horizontalPosition.scrollTo(x: max(0, coordinate * scale - (visibleAnchor ? anchor : visibleWidth / 2)))
+        let coordinate = visibleAnchor ? currentTime() : (Double(horizontalOffset) + visibleWidth / 2) / pointsPerSecond
+        let nextOffset = max(0, coordinate * clamped - (visibleAnchor ? anchor : visibleWidth / 2))
+        pointsPerSecond = clamped
+        horizontalOffset = nextOffset
+        horizontalPosition.scrollTo(x: nextOffset)
     }
 
     private func fitToWindow() {
         guard duration > 0 else { return }
-        let available = Double(viewportWidth - headerWidth) - 36
+        let available = Double(trackViewportWidth) - 24
         pointsPerSecond = min(260, max(0.02, available / max(0.2, duration)))
+        horizontalOffset = 0
         horizontalPosition.scrollTo(x: 0)
     }
 
-    private func installKeyMonitor() {
-        guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+    private func syncEventBridge() {
+        eventBridge.onKeyDown = { event in
             guard NSApp.modalWindow == nil,
                   let window = NSApp.keyWindow,
-                  window.attachedSheet == nil else { return event }
+                  window.attachedSheet == nil else { return false }
             if let responder = window.firstResponder {
-                if responder is NSTextView || responder is NSTextField { return event }
+                if responder is NSTextView || responder is NSTextField { return false }
                 let cls = String(describing: type(of: responder))
-                if cls.contains("TextField") || cls.contains("TextEditor") || cls.contains("TextView") { return event }
+                if cls.contains("TextField") || cls.contains("TextEditor") || cls.contains("TextView") { return false }
             }
-            if handleNSEvent(event) { return nil }
-            return event
+            return handleNSEvent(event)
+        }
+        eventBridge.onScrollWheel = { event in
+            guard isHoveringTimeline else { return false }
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if flags == .command || flags == .option {
+                let delta = event.scrollingDeltaY
+                if abs(delta) > 0.05 {
+                    let factor = event.hasPreciseScrollingDeltas ? exp(Double(delta) * 0.015) : (delta > 0 ? 1.18 : 1.0 / 1.18)
+                    zoom(to: pointsPerSecond * factor)
+                }
+                return true
+            }
+            return false
         }
     }
 
-    private func removeKeyMonitor() {
-        if let monitor = keyMonitor {
-            NSEvent.removeMonitor(monitor)
-            keyMonitor = nil
-        }
+    private func installMonitors() {
+        syncEventBridge()
+        eventBridge.install()
+    }
+
+    private func removeMonitors() {
+        eventBridge.uninstall()
     }
 
     private func handleNSEvent(_ event: NSEvent) -> Bool {
@@ -452,7 +612,13 @@ struct TrackStrip: View {
         let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
         let code = event.keyCode
 
-        // Command shortcuts
+        if flags == [.control, .shift] && chars == "s" {
+            if let clip = clips.first(where: { selection.contains($0.id) && $0.canDetachAudio }) {
+                detachAudio(clip)
+                return true
+            }
+        }
+
         if flags.contains(.command) {
             guard flags == .command else { return false }
             switch chars {
@@ -472,21 +638,21 @@ struct TrackStrip: View {
                 guard !clips.isEmpty else { return false }
                 command(.selectAll); return true
             case "=", "+":
-                zoom(to: min(260, pointsPerSecond * 1.35)); return true
+                zoom(to: pointsPerSecond * 1.35); return true
             case "-":
-                zoom(to: max(0.02, pointsPerSecond / 1.35)); return true
+                zoom(to: pointsPerSecond / 1.35); return true
+            case "0":
+                fitToWindow(); return true
             default: return false
             }
         }
 
-        // Delete / Backspace (51) or Forward Delete (117)
         if code == 51 || code == 117 {
             guard !selection.isEmpty || selectedCaption != nil else { return false }
             command(flags == .shift && selectedCaption == nil ? .rippleDelete : .delete)
             return true
         }
 
-        // Arrow keys: Left (123), Right (124), Down (125), Up (126)
         if code == 123 || code == 124 {
             guard !flags.contains(.control) else { return false }
             let dir = code == 123 ? -1 : 1
@@ -497,24 +663,20 @@ struct TrackStrip: View {
         if code == 126 && flags.isEmpty { jumpToEdit(forward: false); return true }
         if code == 125 && flags.isEmpty { jumpToEdit(forward: true); return true }
 
-        // Home (115) / End (119)
         if code == 115 && flags.isEmpty { seek(0); reveal(0); return true }
         if code == 119 && flags.isEmpty { seek(duration); reveal(duration); return true }
 
-        // Shift+Z: Fit timeline to window
         if flags == .shift && chars == "z" {
             fitToWindow()
             return true
         }
 
         guard flags.isEmpty else { return false }
-        // Space (49)
         if code == 49 {
             guard !clips.isEmpty || !captions.isEmpty else { return false }
             togglePlayback()
             return true
         }
-        // Escape (53)
         if code == 53 {
             blade = false
             command(.deselect)
@@ -524,6 +686,7 @@ struct TrackStrip: View {
         case "v": blade = false; return true
         case "c", "b": blade = true; return true
         case "s", "n": snap.toggle(); return true
+        case "t": addCaption(); return true
         case "m": addMarker(); return true
         case "q": command(.rippleTrimStart); return true
         case "w": command(.rippleTrimEnd); return true
@@ -548,25 +711,25 @@ struct TrackStrip: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: "keyboard").foregroundStyle(StudioPalette.accent)
-                Text("剪辑快捷键速查").font(.headline)
+                Text("剪辑快捷键与缩放操作").font(.headline)
             }
             Divider().overlay(StudioPalette.border)
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                shortcutRow("⌘/⌥ + 滚轮 / 双指捏合", "平滑缩放时间轴")
+                shortcutRow("底部双圆点滚动条", "拖滑块平移 / 拖两端圆点缩放")
                 shortcutRow("Space / K", "播放 / 暂停")
                 shortcutRow("J / L", "回退 / 正常及倍速播放（1x–2x）")
                 shortcutRow("⌫ / ⇧⌫", "删除选中片段或字幕 / 波纹删除")
-                shortcutRow("⌘B / ⌘K", "在播放头切分片段")
+                shortcutRow("⌘B / ⌘K", "在播放头切分（音视频联动同步切）")
                 shortcutRow("Q / W", "波纹裁切播放头前 / 播放头后")
-                shortcutRow("V / C", "选择工具 / 刀片切分工具")
-                shortcutRow("S / M", "磁吸开关 / 添加时间线标记")
-                shortcutRow("← / →", "逐帧步进（⇧ 5帧 · ⌥ 微移片段）")
-                shortcutRow("↑ / ↓", "跳至上一 / 下一剪辑点")
-                shortcutRow("⌘= / ⌘- / ⇧Z", "放大 / 缩小 / 缩放适合窗口")
-                shortcutRow("⌘C / ⌘V / ⌘D / ⌘A", "复制 / 粘贴 / 复制副本 / 全选")
+                shortcutRow("⌃⇧S", "手动分离选中视频的音频到 A1")
+                shortcutRow("V / C / T / M", "选择 / 刀片 / 加字幕 / 打标记")
+                shortcutRow("← / → / ↑ / ↓", "逐帧步进（⇧5帧 ⌥微移）/ 跳剪辑点")
+                shortcutRow("⌘= / ⌘- / ⌘0 / ⇧Z", "放大 / 缩小 / 缩放适合窗口")
             }
         }
         .padding(14)
-        .frame(width: 340)
+        .frame(width: 380)
         .background(StudioPalette.panel)
         .preferredColorScheme(.dark)
     }
@@ -582,11 +745,7 @@ struct TrackStrip: View {
         }
     }
 
-    private func handleKey(_ press: KeyPress) -> KeyPress.Result {
-        // Handled globally by NSEvent local monitor when not typing in text fields
-        _ = press
-        return .ignored
-    }
+    // MARK: - Captions & Tracks
 
     private var captionLane: some View {
         ZStack(alignment: .leading) {
@@ -608,8 +767,7 @@ struct TrackStrip: View {
             timelineFocused = true
             selectCaption(caption.id)
         } label: {
-            Text(caption.text)
-                .font(.caption.weight(.medium)).lineLimit(1)
+            Text(caption.text).font(.caption2.weight(.medium)).lineLimit(1)
                 .padding(.horizontal, 6)
                 .frame(width: max(14, (placed.end - placed.start) * pointsPerSecond),
                        height: captionHeight - 6, alignment: .leading)
@@ -674,31 +832,103 @@ struct TrackStrip: View {
                     .offset(x: (preview.position ?? 0) * pointsPerSecond)
                     .allowsHitTesting(false)
             }
+            ForEach(dropGhosts.filter { $0.track == lane }) { ghost in
+                let width = max(24, ghost.length * pointsPerSecond)
+                let isVideo = ghost.track > 0
+                let tint = isVideo ? StudioPalette.videoTrack : StudioPalette.audioTrack
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(tint.opacity(0.32))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5)
+                            .strokeBorder(tint, style: StrokeStyle(lineWidth: 1.8, dash: [5, 3]))
+                    )
+                    .overlay(alignment: .topLeading) {
+                        HStack(spacing: 4) {
+                            Image(systemName: isVideo ? "film" : "waveform").font(.system(size: 9))
+                            Text(isVideo ? "\(ghost.name) · \(timecode(ghost.position ?? 0))" : "\(ghost.name)（音频）")
+                                .font(.caption2.weight(.medium).monospacedDigit())
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                    }
+                    .frame(width: width, height: rowHeight - 4)
+                    .offset(x: (ghost.position ?? 0) * pointsPerSecond)
+                    .allowsHitTesting(false)
+            }
         }
         .frame(width: contentWidth, height: rowHeight)
-        .dropDestination(for: MediaDrag.self) { items, location in
-            guard let first = items.first, trackStates[lane]?.locked != true else { return false }
-            let time = snappedDropTime(location.x)
-            timelineFocused = true
-            return dropMedia(first, lane, time)
-        } isTargeted: { targeted in
-            if targeted { dropLane = lane }
-            else if dropLane == lane { dropLane = nil }
-        }
-        .dropDestination(for: URL.self) { urls, location in
-            guard !urls.isEmpty, trackStates[lane]?.locked != true else { return false }
-            let time = snappedDropTime(location.x)
-            timelineFocused = true
-            return dropFiles(urls, lane, time)
-        } isTargeted: { targeted in
-            if targeted { dropLane = lane }
-            else if dropLane == lane { dropLane = nil }
-        }
+        .onDrop(of: [MediaDrag.utType, .fileURL], delegate: TrackDropDelegate(
+            lane: lane,
+            isLocked: trackStates[lane]?.locked == true,
+            onHover: { location in
+                updateDropPreview(lane: lane, x: location.x)
+            },
+            onExit: {
+                if dropLane == lane {
+                    dropLane = nil
+                    dropGhosts = []
+                }
+            },
+            onDropMedia: { drag, location in
+                let time = snappedDropTime(location.x)
+                dropLane = nil
+                dropGhosts = []
+                MediaDragSession.shared.activeClip = nil
+                MediaDragSession.shared.activeProject = nil
+                timelineFocused = true
+                return dropMedia(drag, lane, time)
+            },
+            onDropFiles: { urls, location in
+                let time = snappedDropTime(location.x)
+                dropLane = nil
+                dropGhosts = []
+                timelineFocused = true
+                return dropFiles(urls, lane, time)
+            }
+        ))
         .overlay {
             if trackStates[lane]?.locked == true {
                 Rectangle().fill(Color.black.opacity(0.35)).allowsHitTesting(false)
-            } else if dropLane == lane {
+            } else if dropLane == lane && dropGhosts.isEmpty {
                 Rectangle().strokeBorder(StudioPalette.accent, lineWidth: 2).allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func updateDropPreview(lane: Int, x: CGFloat) {
+        guard trackStates[lane]?.locked != true else {
+            dropLane = nil
+            dropGhosts = []
+            return
+        }
+        dropLane = lane
+        let time = snappedDropTime(x)
+        if let active = MediaDragSession.shared.activeClip {
+            let targetLane = (lane > 0) == (active.track > 0) ? lane : active.track
+            guard trackStates[targetLane]?.locked != true else {
+                dropGhosts = []
+                return
+            }
+            var ghost = active
+            ghost.id = UUID()
+            ghost.lane = targetLane
+            ghost.position = time
+            if autoSplitVideoAudio, targetLane > 0, trackStates[-1]?.locked != true,
+               let pair = ghost.detachedAudioPair(audioLane: -1) {
+                dropGhosts = [pair.video, pair.audio]
+            } else {
+                dropGhosts = [ghost]
+            }
+        } else {
+            let placeholderURL = URL(fileURLWithPath: "/tmp/incoming.mov")
+            var videoGhost = Clip(url: placeholderURL, duration: 5, start: 0, end: 5, position: time, lane: lane, hasAudio: lane > 0)
+            videoGhost.title = "拖入素材"
+            if autoSplitVideoAudio, lane > 0, trackStates[-1]?.locked != true,
+               let pair = videoGhost.detachedAudioPair(audioLane: -1) {
+                dropGhosts = [pair.video, pair.audio]
+            } else {
+                dropGhosts = [videoGhost]
             }
         }
     }
@@ -716,10 +946,12 @@ struct TrackStrip: View {
         let isSelected = selection.contains(clip.id)
         let start = clip.position ?? 0
         let fpsD = Double(safeFPS)
+        let showClipWave = showWaveforms && width >= 30 && (clip.track < 0 || (clip.volume ?? 1) > 0.001)
         return ZStack(alignment: .leading) {
             if blade {
                 TimelineClipLabel(clip: clip, thumbnails: showThumbnails && width >= 54 && rowHeight >= 40,
-                                  waveforms: showWaveforms && width >= 34)
+                                  waveforms: showClipWave)
+                    .equatable()
                     .frame(width: width, height: rowHeight - 4)
                     .contentShape(Rectangle())
                     .gesture(SpatialTapGesture().onEnded { tap in
@@ -734,15 +966,15 @@ struct TrackStrip: View {
                     select(clip.id, NSEvent.modifierFlags.contains(.command))
                 } label: {
                     TimelineClipLabel(clip: clip, thumbnails: showThumbnails && width >= 54 && rowHeight >= 40,
-                                      waveforms: showWaveforms && width >= 34)
+                                      waveforms: showClipWave)
+                        .equatable()
                         .frame(width: width, height: rowHeight - 4)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(clip.name)
                 .simultaneousGesture(drag(clip, kind: .move))
             }
-            if !blade && isSelected && width >= 22 && trackStates[clip.track]?.locked != true {
-                HStack {
+            if !blade && isSelected && width >= 26 && trackStates[clip.track]?.locked != true {
+                HStack(spacing: 0) {
                     trimHandle(clip, kind: .head)
                     Spacer(minLength: 0)
                     trimHandle(clip, kind: .tail)
@@ -750,16 +982,23 @@ struct TrackStrip: View {
             }
         }
         .contextMenu {
-            Button("在播放头切分（⌘K）") { splitAt(clip.id, currentTime()) }
+            Button("在播放头切分（⌘B / ⌘K）") { splitAt(clip.id, currentTime()) }
                 .disabled(trackStates[clip.track]?.locked == true)
             Button("语音转写并生成字幕", systemImage: "waveform.badge.mic") { transcribeClip(clip) }
-            Button("打开属性检视器") { run(.properties, on: clip) }
-            Button("复制") { run(.copy, on: clip) }
-            Button("剪切") { run(.cut, on: clip) }
-            Button("复制到轨道末尾") { run(.duplicate, on: clip) }
+            if clip.canDetachAudio {
+                Button("分离音频到音频轨（⌃⇧S）", systemImage: "rectangle.split.1x2") { detachAudio(clip) }
+            }
+            if clip.linkGroupID != nil {
+                Button("取消音视频链接", systemImage: "link.badge.plus") { unlinkClip(clip) }
+            }
             Divider()
-            Button("删除并留空", role: .destructive) { run(.delete, on: clip) }
-            Button(rippleAllTracks ? "全轨联动波纹删除" : "本轨波纹删除") {
+            Button("打开属性检视器") { run(.properties, on: clip) }
+            Button("复制（⌘C）") { run(.copy, on: clip) }
+            Button("剪切（⌘X）") { run(.cut, on: clip) }
+            Button("复制到轨道末尾（⌘D）") { run(.duplicate, on: clip) }
+            Divider()
+            Button("删除并留空（⌫）", role: .destructive) { run(.delete, on: clip) }
+            Button(rippleAllTracks ? "全轨联动波纹删除（⇧⌫）" : "本轨波纹删除（⇧⌫）") {
                 select(clip.id, false)
                 command(.rippleDelete)
             }.disabled(trackStates[clip.track]?.locked == true)
@@ -781,13 +1020,11 @@ struct TrackStrip: View {
             .clipShape(RoundedRectangle(cornerRadius: 3))
             .contentShape(Rectangle())
             .highPriorityGesture(drag(clip, kind: kind))
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: commit(draft(clip, kind: kind, delta: frameStep, rows: 0, snapping: false))
-                case .decrement: commit(draft(clip, kind: kind, delta: -frameStep, rows: 0, snapping: false))
-                @unknown default: break
-                }
-            }
+    }
+
+    private func run(_ action: TimelineCommand, on clip: Clip) {
+        if !selection.contains(clip.id) { select(clip.id, false) }
+        command(action)
     }
 
     private func drag(_ clip: Clip, kind: TimelineDragKind) -> some Gesture {
@@ -795,56 +1032,48 @@ struct TrackStrip: View {
             .onChanged { value in
                 guard trackStates[clip.track]?.locked != true else { return }
                 timelineFocused = true
-                preview = draft(clip, kind: kind, delta: value.translation.width / pointsPerSecond,
-                                rows: Int((value.translation.height / (rowHeight + 4)).rounded()), snapping: snap)
+                if !selection.contains(clip.id) { select(clip.id, false) }
+                preview = edited(clip, kind: kind, translation: value.translation)
             }
             .onEnded { value in
-                defer { preview = nil }
                 guard trackStates[clip.track]?.locked != true else { return }
-                let edit = draft(clip, kind: kind, delta: value.translation.width / pointsPerSecond,
-                                 rows: Int((value.translation.height / (rowHeight + 4)).rounded()), snapping: snap)
-                commit(edit)
+                let updated = edited(clip, kind: kind, translation: value.translation)
+                preview = nil
+                if updated != clip { commit(updated) }
             }
     }
 
-    private func run(_ edit: TimelineCommand, on clip: Clip) {
-        timelineFocused = true
-        if !selection.contains(clip.id) { select(clip.id, false) }
-        command(edit)
-    }
-
-    private func draft(_ clip: Clip, kind: TimelineDragKind, delta: Double, rows: Int, snapping: Bool) -> Clip {
-        let index = lanes.firstIndex(of: clip.track) ?? 0
-        let target = lanes[min(lanes.count - 1, max(0, index + rows))]
-        if kind == .move, (target > 0) == (clip.track > 0), trackStates[target]?.locked == true {
-            return clip
-        }
-        let playhead = currentTime()
-        let edges = clips.filter { $0.id != clip.id }.flatMap { item -> [Double] in
+    private func edited(_ clip: Clip, kind: TimelineDragKind, translation: CGSize) -> Clip {
+        let sameKind = lanes.filter { ($0 > 0) == (clip.track > 0) }
+        let current = sameKind.firstIndex(of: clip.track) ?? 0
+        let shifted = min(sameKind.count - 1, max(0, current + Int((translation.height / (rowHeight + 4)).rounded())))
+        let candidate = kind == .move ? sameKind[shifted] : clip.track
+        let lane = trackStates[candidate]?.locked == true ? clip.track : candidate
+        let otherEdges = clips.filter { $0.id != clip.id }.flatMap { item -> [Double] in
             let start = item.position ?? 0
             return [start, start + item.length]
         }
-        let points = [0.0, playhead.isFinite ? playhead : 0] + edges + markers.map(\.time)
-        return TimelineDrag.edit(clip, kind: kind, delta: delta, lane: target,
-                                 snapPoints: points,
-                                 snapDistance: snapping ? min(0.35, 8 / pointsPerSecond) : 0,
+        let captionEdges = captions.flatMap { [$0.start, $0.end] }
+        let snapTargets = snap ? [0, currentTime()] + otherEdges + captionEdges + markers.map(\.time) : []
+        return TimelineDrag.edit(clip, kind: kind, delta: translation.width / pointsPerSecond, lane: lane,
+                                 snapPoints: snapTargets, snapDistance: min(0.35, 8 / pointsPerSecond),
                                  fps: safeFPS)
     }
 
+    // MARK: - Playhead, Grid & Ruler
+
     private var playhead: some View {
         TimelineView(.periodic(from: .now, by: 1.0 / 24)) { _ in
-            let seconds = currentTime()
-            if seconds.isFinite, seconds >= 0, seconds <= max(duration, 0.1) {
-                GeometryReader { geometry in
-                    let x = seconds * pointsPerSecond
-                    Path { path in
-                        path.move(to: CGPoint(x: x, y: 0))
-                        path.addLine(to: CGPoint(x: x, y: geometry.size.height))
-                    }.stroke(Color.white, lineWidth: 1.5)
-                }
-                .onChange(of: seconds) { _, next in
-                    if followPlayback && isPlaying() { reveal(next) }
-                }
+            let time = currentTime()
+            let x = time * pointsPerSecond
+            if x.isFinite {
+                Rectangle()
+                    .fill(StudioPalette.accent)
+                    .frame(width: 2)
+                    .offset(x: x)
+                    .onChange(of: time) { _, next in
+                        if followPlayback && isPlaying() { reveal(next) }
+                    }
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -855,8 +1084,8 @@ struct TrackStrip: View {
     }
 
     private func ticks(width: Double, step: Double) -> StrideThrough<Double> {
-        let start = floor(max(0, horizontalOffset) / pointsPerSecond / step) * step
-        let end = (max(0, horizontalOffset) + max(1, width)) / pointsPerSecond + step
+        let start = floor(max(0, Double(horizontalOffset)) / pointsPerSecond / step) * step
+        let end = (max(0, Double(horizontalOffset)) + max(1, width)) / pointsPerSecond + step
         return stride(from: start, through: end, by: step)
     }
 
@@ -875,10 +1104,10 @@ struct TrackStrip: View {
 
     private var timeGrid: some View {
         Canvas { context, size in
-            let width = max(1, viewportWidth - headerWidth)
             let lines = Path { path in
-                for time in ticks(width: width, step: tickStep) {
-                    let x = time * pointsPerSecond
+                for time in ticks(width: size.width, step: tickStep) {
+                    let x = time * pointsPerSecond - Double(horizontalOffset)
+                    guard x >= -1, x <= size.width + 1 else { continue }
                     path.move(to: CGPoint(x: x, y: 0))
                     path.addLine(to: CGPoint(x: x, y: size.height))
                 }
@@ -892,14 +1121,14 @@ struct TrackStrip: View {
             let step = tickStep
             let subdivisions = Path { path in
                 for time in ticks(width: size.width, step: step / 5) {
-                    let x = time * pointsPerSecond - horizontalOffset
+                    let x = time * pointsPerSecond - Double(horizontalOffset)
                     path.move(to: CGPoint(x: x, y: size.height - 5))
                     path.addLine(to: CGPoint(x: x, y: size.height))
                 }
             }
             context.stroke(subdivisions, with: .color(.secondary.opacity(0.26)))
             for time in ticks(width: size.width, step: step) {
-                let x = time * pointsPerSecond - horizontalOffset
+                let x = time * pointsPerSecond - Double(horizontalOffset)
                 let tick = Path { path in
                     path.move(to: CGPoint(x: x, y: 18))
                     path.addLine(to: CGPoint(x: x, y: size.height))
@@ -908,9 +1137,8 @@ struct TrackStrip: View {
                 let label = Text(timecode(time, frames: step < 1)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 context.draw(label, at: CGPoint(x: x + 4, y: 9), anchor: .leading)
             }
-            // Draw visual timeline markers
             for item in markers {
-                let x = item.time * pointsPerSecond - horizontalOffset
+                let x = item.time * pointsPerSecond - Double(horizontalOffset)
                 guard x >= -20, x <= size.width + 20 else { continue }
                 let pin = Path { path in
                     path.move(to: CGPoint(x: x, y: 4))
@@ -926,11 +1154,9 @@ struct TrackStrip: View {
         }
         .overlay(alignment: .topLeading) {
             ForEach(markers) { item in
-                let x = item.time * pointsPerSecond - horizontalOffset
-                if x >= -10 && x <= max(1, viewportWidth - headerWidth) {
-                    Button {
-                        seek(item.time)
-                    } label: {
+                let x = item.time * pointsPerSecond - Double(horizontalOffset)
+                if x >= -10 && x <= Double(trackViewportWidth) {
+                    Button { seek(item.time) } label: {
                         Color.clear.frame(width: 14, height: rulerHeight)
                     }
                     .buttonStyle(.plain)
@@ -945,13 +1171,14 @@ struct TrackStrip: View {
         }
         .overlay(alignment: .bottomLeading) {
             TimelineView(.periodic(from: .now, by: 1.0 / 24)) { _ in
-                let x = currentTime() * pointsPerSecond - horizontalOffset
+                let x = currentTime() * pointsPerSecond - Double(horizontalOffset)
                 if x.isFinite {
                     VStack(spacing: 0) {
                         Image(systemName: "arrowtriangle.down.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.white)
-                    }.offset(x: x - 5, y: 1)
+                            .font(.system(size: 9))
+                            .foregroundStyle(StudioPalette.accent)
+                    }
+                    .offset(x: x - 4, y: -1)
                 }
             }.allowsHitTesting(false).accessibilityHidden(true)
         }
@@ -959,7 +1186,7 @@ struct TrackStrip: View {
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0).onChanged { event in
             timelineFocused = true
-            seek(min(max(0, (event.location.x + horizontalOffset) / pointsPerSecond), max(duration, 0)))
+            seek(min(max(0, (Double(event.location.x) + Double(horizontalOffset)) / pointsPerSecond), max(duration, 0)))
         })
     }
 
@@ -978,12 +1205,134 @@ struct TrackStrip: View {
     }
 }
 
-struct TimelineClipLabel: View {
+// MARK: - Dual-Handle Zoom Scrollbar
+
+private struct TimelineZoomBar: View {
+    let totalDuration: Double
+    let visibleWidth: Double
+    let pointsPerSecond: Double
+    let horizontalOffset: Double
+    let onScroll: (Double) -> Void
+    let onZoomAndScroll: (Double, Double) -> Void
+    let onDoubleClick: () -> Void
+
+    @State private var dragStartRatio: (start: Double, end: Double)?
+    @State private var activeRatio: (start: Double, end: Double)?
+
+    private var safeTotal: Double { max(1.0, totalDuration) }
+    private var visibleDuration: Double { max(0.2, visibleWidth / max(0.02, pointsPerSecond)) }
+    private var computedStart: Double {
+        let raw = (horizontalOffset / max(0.02, pointsPerSecond)) / safeTotal
+        return min(0.95, max(0, raw))
+    }
+    private var computedEnd: Double {
+        let raw = ((horizontalOffset / max(0.02, pointsPerSecond)) + visibleDuration) / safeTotal
+        return min(1.0, max(computedStart + 0.04, raw))
+    }
+    private var startRatio: Double { activeRatio?.start ?? computedStart }
+    private var endRatio: Double { activeRatio?.end ?? computedEnd }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(60, Double(geo.size.width) - 16)
+            let x0 = 8 + startRatio * w
+            let x1 = 8 + endRatio * w
+            let barW = max(24, x1 - x0)
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.06))
+                    .frame(height: 8)
+                    .padding(.horizontal, 8)
+
+                Capsule()
+                    .fill(Color.white.opacity(0.26))
+                    .frame(width: barW, height: 8)
+                    .offset(x: x0)
+                    .gesture(
+                        DragGesture(minimumDistance: 1)
+                            .onChanged { value in
+                                let base = dragStartRatio ?? (computedStart, computedEnd)
+                                if dragStartRatio == nil { dragStartRatio = base }
+                                let span = base.end - base.start
+                                let deltaRatio = Double(value.translation.width) / w
+                                let nextStart = min(max(0, base.start + deltaRatio), max(0, 1.0 - span))
+                                activeRatio = (nextStart, nextStart + span)
+                                onScroll(nextStart * safeTotal * pointsPerSecond)
+                            }
+                            .onEnded { _ in
+                                dragStartRatio = nil
+                                activeRatio = nil
+                            }
+                    )
+
+                zoomHandle
+                    .offset(x: x0 - 6)
+                    .gesture(
+                        DragGesture(minimumDistance: 1)
+                            .onChanged { value in
+                                let base = dragStartRatio ?? (computedStart, computedEnd)
+                                if dragStartRatio == nil { dragStartRatio = base }
+                                let deltaRatio = Double(value.translation.width) / w
+                                let newStart = min(base.end - 0.02, max(0, base.start + deltaRatio))
+                                activeRatio = (newStart, base.end)
+                                let newVisibleDur = max(0.2, (base.end - newStart) * safeTotal)
+                                let newScale = min(260, max(0.02, visibleWidth / newVisibleDur))
+                                onZoomAndScroll(newScale, newStart * safeTotal * newScale)
+                            }
+                            .onEnded { _ in
+                                dragStartRatio = nil
+                                activeRatio = nil
+                            }
+                    )
+
+                zoomHandle
+                    .offset(x: x0 + barW - 6)
+                    .gesture(
+                        DragGesture(minimumDistance: 1)
+                            .onChanged { value in
+                                let base = dragStartRatio ?? (computedStart, computedEnd)
+                                if dragStartRatio == nil { dragStartRatio = base }
+                                let deltaRatio = Double(value.translation.width) / w
+                                let newEnd = max(base.start + 0.02, min(1.0, base.end + deltaRatio))
+                                activeRatio = (base.start, newEnd)
+                                let newVisibleDur = max(0.2, (newEnd - base.start) * safeTotal)
+                                let newScale = min(260, max(0.02, visibleWidth / newVisibleDur))
+                                onZoomAndScroll(newScale, base.start * safeTotal * newScale)
+                            }
+                            .onEnded { _ in
+                                dragStartRatio = nil
+                                activeRatio = nil
+                            }
+                    )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { onDoubleClick() }
+        }
+    }
+
+    private var zoomHandle: some View {
+        Circle()
+            .fill(StudioPalette.panel)
+            .overlay(Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1.5))
+            .frame(width: 12, height: 12)
+            .contentShape(Circle().inset(by: -4))
+    }
+}
+
+// MARK: - Clean Clip Block
+
+struct TimelineClipLabel: View, Equatable {
     var clip: Clip
     var thumbnails: Bool
     var waveforms = false
     @State private var thumbnail: CGImage?
     @State private var peaks: [Float] = []
+
+    static func == (lhs: TimelineClipLabel, rhs: TimelineClipLabel) -> Bool {
+        lhs.clip == rhs.clip && lhs.thumbnails == rhs.thumbnails && lhs.waveforms == rhs.waveforms
+    }
 
     private var thumbnailKey: String? {
         thumbnails && clip.track > 0 ? clip.url.path + "|" + String(clip.start) : nil
@@ -999,17 +1348,23 @@ struct TimelineClipLabel: View {
             let accent = video ? StudioPalette.videoTrack : StudioPalette.audioTrack
             ZStack(alignment: .bottomLeading) {
                 RoundedRectangle(cornerRadius: 5)
-                    .fill(video ? accent.opacity(0.32) : accent.opacity(0.26))
-                if let thumbnail, thumbnailKey != nil {
+                    .fill(video ? accent.opacity(0.30) : accent.opacity(0.24))
+                if video, let thumbnail, thumbnailKey != nil {
+                    let thumbW = min(geometry.size.width * 0.45, max(28, geometry.size.height * 1.25))
                     Image(decorative: thumbnail, scale: 1)
-                        .resizable().scaledToFill()
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .clipped().opacity(0.62)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: thumbW, height: geometry.size.height)
+                        .clipped()
+                        .overlay(alignment: .trailing) {
+                            Rectangle().fill(Color.black.opacity(0.35)).frame(width: 1)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 }
                 if !peaks.isEmpty && waveformKey != nil {
                     Canvas { context, size in
                         let width = size.width / Double(peaks.count)
-                        let baseHeight = video ? size.height * 0.36 : size.height * 0.68
+                        let baseHeight = video ? size.height * 0.36 : size.height * 0.72
                         let mid = video ? size.height - baseHeight / 2 - 2 : size.height / 2 - 4
                         let waveform = Path { path in
                             for (index, peak) in peaks.enumerated() {
@@ -1028,7 +1383,6 @@ struct TimelineClipLabel: View {
                     .padding(.horizontal, 3)
                     .allowsHitTesting(false)
                 }
-                // Top-right effect / speed badges (like ChatCut V1 badges)
                 if geometry.size.width >= 90 && !clip.activeBadges.isEmpty {
                     HStack(spacing: 3) {
                         ForEach(clip.activeBadges.prefix(2), id: \.self) { badge in
@@ -1045,6 +1399,9 @@ struct TimelineClipLabel: View {
 
                 HStack(spacing: 4) {
                     Image(systemName: video ? "film" : "waveform").font(.system(size: 9))
+                    if clip.linkGroupID != nil {
+                        Image(systemName: "link").font(.system(size: 8)).foregroundStyle(.white.opacity(0.75))
+                    }
                     Text(clip.name).lineLimit(1)
                 }
                 .font(.system(size: 11, weight: .medium))
@@ -1071,5 +1428,72 @@ struct TimelineClipLabel: View {
             let sampled = await AudioWaveform.shared.peaks(for: waveformKey)
             if !Task.isCancelled { peaks = sampled }
         }
+    }
+}
+
+private struct TrackDropDelegate: DropDelegate {
+    let lane: Int
+    let isLocked: Bool
+    let onHover: (CGPoint) -> Void
+    let onExit: () -> Void
+    let onDropMedia: (MediaDrag, CGPoint) -> Bool
+    let onDropFiles: ([URL], CGPoint) -> Bool
+
+    func validateDrop(info: DropInfo) -> Bool {
+        !isLocked && (info.hasItemsConforming(to: [MediaDrag.utType]) || info.hasItemsConforming(to: [.fileURL]))
+    }
+
+    func dropEntered(info: DropInfo) {
+        if !isLocked { onHover(info.location) }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard !isLocked else { return DropProposal(operation: .forbidden) }
+        onHover(info.location)
+        return DropProposal(operation: .copy)
+    }
+
+    func dropExited(info: DropInfo) {
+        onExit()
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard !isLocked else { return false }
+        let location = info.location
+        if let mediaProvider = info.itemProviders(for: [MediaDrag.utType]).first {
+            // Fast synchronous path if MediaDragSession has the exact drag payload
+            if let project = MediaDragSession.shared.activeProject,
+               let active = MediaDragSession.shared.activeClip {
+                return onDropMedia(MediaDrag(project: project, source: active.id), location)
+            }
+            mediaProvider.loadDataRepresentation(forTypeIdentifier: MediaDrag.utType.identifier) { data, _ in
+                guard let data, let drag = try? JSONDecoder().decode(MediaDrag.self, from: data) else { return }
+                Task { @MainActor in _ = onDropMedia(drag, location) }
+            }
+            return true
+        }
+        let fileProviders = info.itemProviders(for: [.fileURL])
+        guard !fileProviders.isEmpty else { return false }
+        let group = DispatchGroup()
+        final class URLBox: @unchecked Sendable {
+            let lock = NSLock()
+            var urls: [URL] = []
+        }
+        let box = URLBox()
+        for provider in fileProviders {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                defer { group.leave() }
+                if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                    box.lock.lock(); box.urls.append(url); box.lock.unlock()
+                } else if let url = item as? URL {
+                    box.lock.lock(); box.urls.append(url); box.lock.unlock()
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            if !box.urls.isEmpty { _ = onDropFiles(box.urls, location) }
+        }
+        return true
     }
 }
