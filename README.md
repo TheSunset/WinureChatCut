@@ -78,6 +78,12 @@ xcrun lipo -archs 'build/WinureChatCut.app/Contents/MacOS/WinureChatCut'
 codesign --verify --deep --strict 'build/WinureChatCut.app'
 ```
 
+### 从 Xcode 打包 DMG
+
+选择 **WinureChatCut** Scheme 和 **Any Mac** 目标，点击 **Product → Archive**。Xcode 归档 Release 后自动生成 `dist/WinureChatCut-<版本>.dmg`。打开 DMG 后，将应用拖进 Applications。
+
+DMG 包含 Intel 和 Apple Silicon 通用应用及 Whisper 引擎。归档会跳过本地 Whisper 模型；用户可在转录设置中导入已下载的 GGML `.bin`。使用下方步骤构建带模型的本地应用。默认的临时签名适合本地测试；公开下载版可使用 Developer ID 签名与 Apple 公证。
+
 ### 安装离线 Whisper 模型
 
 模型文件体积较大，不包含在 Git 仓库中。克隆后，如需将当前使用的模型打包到应用，可在项目根目录执行：

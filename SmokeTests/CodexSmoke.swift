@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 @main
@@ -35,6 +36,8 @@ enum CodexSmoke {
             return
         }
 
+        try verifyProjectWriteBoundaries()
+        try await verifyOfflineMediaImport(root: root)
         let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
         try verifyProviderLayout(root: root)
         try await verifyLoginReuse(executable: executable, root: root, supervisor: supervisor)
@@ -94,6 +97,68 @@ enum CodexSmoke {
         print("Codex provider: one process for account and two projects, independent replies/proposals, and scoped interruption passed.")
         try await verifySkill(executable: executable, root: root, supervisor: supervisor)
         try await verifyAntigravityAndLiveMCP(executable: executable, root: root, supervisor: supervisor)
+    }
+
+    @MainActor
+    private static func verifyProjectWriteBoundaries() throws {
+        var document = ProjectDocument()
+        for index in 1..<ProjectDocument.maxSequenceCount {
+            try document.createSequence(named: "Sequence \(index)", canvas: .landscape1080p, copyCurrent: false)
+        }
+        let reopened = try ProjectDocument.read(document.package())
+        precondition(reopened.sequenceSummaries.count == ProjectDocument.maxSequenceCount)
+        do {
+            try document.createSequence(named: "Overflow", canvas: .landscape1080p, copyCurrent: false)
+            preconditionFailure("Creating a sequence past the limit should fail.")
+        } catch is ProposalError {}
+        precondition(document == reopened)
+        document.otherSequences?.append(TimelineSequence(name: "Previously saved overflow"))
+        let legacy = try ProjectDocument.read(document.package())
+        precondition(legacy.sequenceSummaries.count == ProjectDocument.maxSequenceCount + 1)
+
+        let original = ProjectDocument()
+        var result = original
+        result.captions = [Caption(start: 0, end: 1, text: "ASR")]
+        var current = original
+        current.chatHistory = [SavedChatMessage(user: true, text: "Keep this message")]
+        try MCPToolCatalog.commitMediaResult(result, basedOn: original, into: &current)
+        precondition(current.captions == result.captions && current.chatHistory?.count == 1)
+        do {
+            try MCPToolCatalog.commitMediaResult(result, basedOn: original, into: &current)
+            preconditionFailure("An older result must not replace a newer result.")
+        } catch is ProposalError {}
+        var switched = original
+        try switched.createSequence(named: "Other", canvas: .landscape1080p, copyCurrent: false)
+        do {
+            try MCPToolCatalog.commitMediaResult(result, basedOn: original, into: &switched)
+            preconditionFailure("A result must not land on a different active timeline.")
+        } catch is ProposalError {}
+        precondition(switched.currentSequenceName == "Other" && switched.captions == nil)
+        print("Project sequence limits, legacy recovery, and stale media result checks passed.")
+    }
+
+    @MainActor
+    private static func verifyOfflineMediaImport(root: URL) async throws {
+        let fixture = root.appendingPathComponent("offline-import-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+        let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000)!
+        pcm.frameLength = pcm.frameCapacity
+        pcm.floatChannelData![0].update(repeating: 0, count: Int(pcm.frameLength))
+        let audio = fixture.appendingPathComponent("source.wav")
+        do {
+            let file = try AVAudioFile(forWriting: audio, settings: format.settings)
+            try file.write(from: pcm)
+        }
+        let library = ProjectLibrary(directory: fixture)
+        let project = try library.create(ProjectDocument(), named: "Import")
+        _ = try await MCPToolCatalog.executeOffline(
+            name: "import_media", arguments: ["paths": [audio.path], "appendToTimeline": true], defaultProject: project
+        )
+        let loaded = try ProjectDocument.load(project)
+        precondition(loaded.clips.count == 1 && loaded.media?.count == 1)
+        print("Offline media import coordinated write and reopen passed.")
     }
 
     private static let speechClipID = UUID(uuidString: "9C553FF1-291B-46F5-8FD4-303521ADB64F")!

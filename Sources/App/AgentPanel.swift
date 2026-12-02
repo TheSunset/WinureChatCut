@@ -292,6 +292,7 @@ struct AgentPanel: View {
     var selectedClip: () -> Clip?
     var prepareTranscript: (Clip, String) -> Void
     var persistChat: ([SavedChatMessage]) -> Void
+    var persistTranscript: (TimedTranscript) -> Void
     var onCollapse: () -> Void
     var onApply: (EditProposal) throws -> String
 
@@ -979,7 +980,12 @@ struct AgentPanel: View {
                 captionStyle: doc.effectiveCaptionStyle, autoDuckBGM: doc.autoDuckBGM == true,
                 reference: primaryClipRef, extraReferences: refLines,
                 skill: skill, transcripts: prepared
-            )
+            ) { transcript in
+                guard document().currentSequenceID == doc.currentSequenceID else {
+                    throw ProposalError.invalid("转写期间已切换时间线，请在目标准备转录。")
+                }
+                persistTranscript(transcript)
+            }
             return
         }
 

@@ -47,10 +47,11 @@ struct TimelineSequence: Codable, Identifiable, Hashable {
     }
 }
 
-struct ProjectDocument: FileDocument {
+struct ProjectDocument: FileDocument, Equatable {
     static let type = UTType(exportedAs: "dev.winurechatcut.project-package", conformingTo: .package)
     static let readableContentTypes = [type]
     static let packageExtension = "winurecut"
+    static let maxSequenceCount = 33
 
     private struct Manifest: Codable {
         let format: String
@@ -141,7 +142,10 @@ struct ProjectDocument: FileDocument {
         self = try Self.read(configuration.file)
     }
 
-    mutating func createSequence(named requestedName: String, canvas newCanvas: CanvasSettings, copyCurrent: Bool) {
+    mutating func createSequence(named requestedName: String, canvas newCanvas: CanvasSettings, copyCurrent: Bool) throws {
+        guard (otherSequences?.count ?? 0) + 1 < Self.maxSequenceCount else {
+            throw ProposalError.invalid("每个工程最多可创建 \(Self.maxSequenceCount) 条时间线。")
+        }
         let snapshot = snapshotActiveSequence()
         var list = (otherSequences ?? []).filter { $0.id != snapshot.id }
         list.append(snapshot)
@@ -243,7 +247,6 @@ struct ProjectDocument: FileDocument {
               (project.captionStyle?.isValid ?? true),
               (project.markers ?? []).allSatisfy(\.isValid),
               Set((project.markers ?? []).map(\.id)).count == (project.markers ?? []).count,
-              (project.otherSequences ?? []).count <= 32,
               (project.otherSequences ?? []).allSatisfy(\.isValid),
               (project.chatHistory ?? []).count <= 400, (project.chatHistory ?? []).allSatisfy(\.isValid),
               (project.trackNames ?? [:]).values.allSatisfy({ !$0.isEmpty && $0.count <= 48 }),

@@ -396,6 +396,11 @@ struct Editor: View {
             persistChat: { messages in
                 if document.chatHistory != messages { document.chatHistory = messages }
             },
+            persistTranscript: { transcript in
+                change { project in
+                    project.transcripts = (project.transcripts ?? []).filter { $0.source != transcript.source } + [transcript]
+                }
+            },
             onCollapse: { showAgent = false }
         ) { proposal in
             try applyProposal(proposal)
@@ -655,14 +660,14 @@ struct Editor: View {
                     }
                     Divider()
                     Button("新建空白时间线") {
-                        change { $0.createSequence(named: "时间线 \(document.sequenceSummaries.count + 1)", canvas: canvas, copyCurrent: false) }
+                        createSequence(named: "时间线 \(document.sequenceSummaries.count + 1)", canvas: canvas, copyCurrent: false)
                     }
                     Button("复制当前为 9:16 竖屏短视频切片") {
                         let vertical = CanvasSettings(width: 1080, height: 1920, fps: canvas.fps)
-                        change { $0.createSequence(named: "\(document.currentSequenceName) · 竖屏切片", canvas: vertical, copyCurrent: true) }
+                        createSequence(named: "\(document.currentSequenceName) · 竖屏切片", canvas: vertical, copyCurrent: true)
                     }
                     Button("复制当前时间线副本") {
-                        change { $0.createSequence(named: "\(document.currentSequenceName) 副本", canvas: canvas, copyCurrent: true) }
+                        createSequence(named: "\(document.currentSequenceName) 副本", canvas: canvas, copyCurrent: true)
                     }
                     Button("重命名当前时间线…") {
                         sequenceNameDraft = document.currentSequenceName
@@ -1334,11 +1339,22 @@ struct Editor: View {
         selectedClips.formIntersection(document.clips.map(\.id))
     }
 
+    private func createSequence(named name: String, canvas: CanvasSettings, copyCurrent: Bool) {
+        do {
+            var next = document
+            try next.createSequence(named: name, canvas: canvas, copyCurrent: copyCurrent)
+            change { $0 = next }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     @discardableResult
     private func change(_ edit: (inout ProjectDocument) -> Void, showLockError: Bool = true) -> Bool {
         var next = document
         edit(&next)
-        if next.clips != document.clips, trackStates.values.contains(where: \.locked) {
+        if next.currentSequenceID == document.currentSequenceID,
+           next.clips != document.clips, trackStates.values.contains(where: \.locked) {
             let before = Timeline.positioned(document.clips).filter { trackStates[$0.track]?.locked == true }
             let after = Timeline.positioned(next.clips).filter { trackStates[$0.track]?.locked == true }
             guard before == after else {

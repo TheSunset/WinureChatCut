@@ -337,18 +337,18 @@ enum MCPToolCatalog {
 
         case "transcribe_clip":
             let url = try resolveProjectURL()
-            var doc = try ProjectDocument.load(url)
+            let original = try ProjectDocument.load(url)
+            var doc = original
             let result = try await transcribeAndApply(arguments: arguments, document: &doc)
-            let existing = try FileWrapper(url: url, options: [])
-            try doc.package(preserving: existing).write(to: url, options: .atomic, originalContentsURL: nil)
+            try saveMediaResult(doc, basedOn: original, to: url)
             return [.text(try encodeJSON(result))]
 
         case "import_media":
             let url = try resolveProjectURL()
-            var doc = try ProjectDocument.load(url)
+            let original = try ProjectDocument.load(url)
+            var doc = original
             let imported = try await importFiles(arguments: arguments, into: &doc)
-            let existing = try FileWrapper(url: url, options: [])
-            try doc.package(preserving: existing).write(to: url, options: .atomic, originalContentsURL: nil)
+            try saveMediaResult(doc, basedOn: original, to: url)
             return [.text(try encodeJSON(imported))]
 
         case "propose_edit":
@@ -475,6 +475,35 @@ enum MCPToolCatalog {
         default:
             throw ProposalError.invalid("Unsupported analysis tool: \(name)")
         }
+    }
+
+    static func commitMediaResult(_ result: ProjectDocument, basedOn original: ProjectDocument,
+                                  into current: inout ProjectDocument) throws {
+        var comparable = current
+        comparable.chatHistory = original.chatHistory
+        guard comparable == original else {
+            throw ProposalError.invalid("媒体处理期间工程已变化，请在目标时间线上重试。")
+        }
+        var merged = result
+        merged.chatHistory = current.chatHistory
+        current = merged
+    }
+
+    private static func saveMediaResult(_ result: ProjectDocument, basedOn original: ProjectDocument,
+                                        to url: URL) throws {
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        var coordinationError: NSError?
+        var writeError: Error?
+        coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { url in
+            do {
+                var current = try ProjectDocument.load(url)
+                try commitMediaResult(result, basedOn: original, into: &current)
+                let existing = try FileWrapper(url: url, options: [])
+                try current.package(preserving: existing).write(to: url, options: .atomic, originalContentsURL: nil)
+            } catch { writeError = error }
+        }
+        if let coordinationError { throw coordinationError }
+        if let writeError { throw writeError }
     }
 
     @MainActor
@@ -634,11 +663,11 @@ enum MCPToolCatalog {
             guard canvas.isValid else { throw ProposalError.invalid("无效的时间线画幅参数。") }
             let name = arguments["name"] as? String ?? "新时间线"
             let copy = arguments["copyCurrent"] as? Bool ?? false
-            document.createSequence(named: name, canvas: canvas, copyCurrent: copy)
+            try document.createSequence(named: name, canvas: canvas, copyCurrent: copy)
         case "duplicate_vertical":
             let name = arguments["name"] as? String ?? "\(document.currentSequenceName) · 9:16竖屏"
             let vertical = CanvasSettings(width: 1080, height: 1920, fps: document.effectiveCanvas.fps)
-            document.createSequence(named: name, canvas: vertical, copyCurrent: true)
+            try document.createSequence(named: name, canvas: vertical, copyCurrent: true)
         case "switch":
             guard let idStr = arguments["sequenceID"] as? String, let id = UUID(uuidString: idStr) else {
                 throw ProposalError.invalid("切换时间线需要有效的 sequenceID。")
@@ -983,21 +1012,13 @@ final class LiveMCPServer {
         case "transcribe_clip":
             var updated = doc
             let result = try await MCPToolCatalog.transcribeAndApply(arguments: arguments, document: &updated)
-            let captured = updated
-            try session.updateDocument { target in
-                target.transcripts = captured.transcripts
-                target.captions = captured.captions
-                target.captionStyle = captured.captionStyle
-            }
+            try commitMediaResult(updated, basedOn: doc, sessionID: session.id)
             return [.text(try MCPToolCatalog.encodeJSON(result))]
 
         case "import_media":
             var updated = doc
             let result = try await MCPToolCatalog.importFiles(arguments: arguments, into: &updated)
-            try session.updateDocument { target in
-                target.media = updated.media
-                target.clips = updated.clips
-            }
+            try commitMediaResult(updated, basedOn: doc, sessionID: session.id)
             return [.text(try MCPToolCatalog.encodeJSON(result))]
 
         case "propose_edit":
@@ -1028,6 +1049,16 @@ final class LiveMCPServer {
 
         default:
             return try await MCPToolCatalog.executeOffline(name: tool, arguments: arguments, defaultProject: session.fileURL() ?? defaultURL)
+        }
+    }
+
+    private func commitMediaResult(_ result: ProjectDocument, basedOn original: ProjectDocument,
+                                   sessionID: String) throws {
+        guard let session = sessions[sessionID] else {
+            throw ProposalError.invalid("目标工程窗口已关闭。")
+        }
+        try session.updateDocument { current in
+            try MCPToolCatalog.commitMediaResult(result, basedOn: original, into: &current)
         }
     }
 }

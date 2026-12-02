@@ -73,7 +73,7 @@ enum Smoke {
         document.markers = [TimelineMarker(time: 0.5, title: "高光切点")]
         document.chatHistory = [SavedChatMessage(user: true, provider: "antigravity", text: "测试对话持久化")]
         let mainSeqID = document.currentSequenceID
-        document.createSequence(named: "9:16 短视频粗剪", canvas: .portrait1080p, copyCurrent: true)
+        try document.createSequence(named: "9:16 短视频粗剪", canvas: .portrait1080p, copyCurrent: true)
         document.clips.removeLast()
         precondition(document.sequenceSummaries.count == 2 && document.currentSequenceID != mainSeqID)
         document.switchSequence(to: mainSeqID)

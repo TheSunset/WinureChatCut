@@ -81,5 +81,23 @@
    <ArchiveAction
       buildConfiguration = "Release"
       revealArchiveInOrganizer = "YES">
+      <PostActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Create WinureChatCut DMG"
+               scriptText = "/bin/bash &quot;$SRCROOT/scripts/package-dmg.sh&quot; &quot;${ARCHIVE_PATH:?Missing Xcode archive path}&quot;&#10;">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "E6EE8E46B895DA6CE5F200C0"
+                     BuildableName = "WinureChatCut.app"
+                     BlueprintName = "WinureChatCut"
+                     ReferencedContainer = "container:WinureChatCut.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PostActions>
    </ArchiveAction>
 </Scheme>

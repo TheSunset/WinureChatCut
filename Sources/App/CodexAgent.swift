@@ -203,6 +203,7 @@ final class CodexChat: ObservableObject {
     private var timer: Task<Void, Never>?
     private var generation = UUID()
     private var snapshot: ProjectDocument?
+    private var persistTranscript: ((TimedTranscript) throws -> Void)?
     private var selectedSkill: AgentSkill?
     private var transcriptClipID: Clip.ID?
     private var loadedTranscriptSkill = false
@@ -246,7 +247,8 @@ final class CodexChat: ObservableObject {
               canvas: CanvasSettings = .landscape1080p, markers: [TimelineMarker] = [],
               captionStyle: CaptionStyle = .standard, autoDuckBGM: Bool = false,
               reference: UUID? = nil, extraReferences: [String] = [],
-              skill: AgentSkill? = nil, transcripts: [TimedTranscript] = []) {
+              skill: AgentSkill? = nil, transcripts: [TimedTranscript] = [],
+              onTranscript: ((TimedTranscript) throws -> Void)? = nil) {
         guard !pending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= 32_000 else { return }
         if model != activeModel {
             stop()
@@ -270,6 +272,7 @@ final class CodexChat: ObservableObject {
         doc.autoDuckBGM = autoDuckBGM ? true : nil
         doc.transcripts = transcripts
         snapshot = doc
+        persistTranscript = onTranscript
         selectedSkill = skill
         transcriptClipID = reference
         loadedTranscriptSkill = false
@@ -409,6 +412,7 @@ final class CodexChat: ObservableObject {
         failure = error
         if error != nil { proposal = nil }
         snapshot = nil
+        persistTranscript = nil
         selectedSkill = nil
         transcriptClipID = nil
         loadedTranscriptSkill = false
@@ -461,12 +465,22 @@ final class CodexChat: ObservableObject {
                 return Self.reply(String(decoding: data, as: UTF8.self), true)
             case "transcribe_clip":
                 progress = "Codex 正在调用内置 Whisper 离线识别语音…"
+                let requestGeneration = generation
                 var updated = snapshot
                 let result = try await MCPToolCatalog.transcribeAndApply(arguments: arguments, document: &updated)
-                self.snapshot = updated
+                guard pending, generation == requestGeneration else {
+                    return Self.reply("转写请求已结束。", false)
+                }
+                if let transcript = updated.transcripts?.last {
+                    try persistTranscript?(transcript)
+                    self.snapshot?.transcripts = updated.transcripts
+                }
                 // Queue a validated EditProposal for generated captions / caption style so the user sees & applies it cleanly
                 var ops: [EditProposal.Operation] = []
                 if arguments["generateCaptions"] as? Bool ?? true {
+                    if arguments["replaceExistingCaptions"] as? Bool == true {
+                        ops += (snapshot.captions ?? []).map { .init(action: .captionRemove, captionID: $0.id) }
+                    }
                     let oldIDs = Set((snapshot.captions ?? []).map(\.id))
                     let newCues = (updated.captions ?? []).filter { !oldIDs.contains($0.id) }
                     for cue in newCues {
@@ -490,9 +504,8 @@ final class CodexChat: ObservableObject {
                         canvas: snapshot.effectiveCanvas, markers: snapshot.markers ?? []
                     )
                     let draft = EditProposal(fingerprint: sig, operations: ops)
-                    if (try? draft.apply(to: snapshot)) != nil {
-                        proposal = draft
-                    }
+                    _ = try draft.apply(to: snapshot)
+                    proposal = draft
                 }
                 return Self.reply(try MCPToolCatalog.encodeJSON(result), true)
             case "find_transcript", "detect_silences", "detect_scene_cuts", "inspect_frames":
