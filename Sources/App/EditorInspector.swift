@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct EditorInspector: View {
     var clip: Clip?
@@ -317,6 +319,10 @@ struct TranscriptScriptPane: View {
     var generateCaptions: (Clip, [TimedTranscript.Segment]) -> Void
     var cutSelectedSentences: (Clip, [CutRange]) -> Void
 
+    @ObservedObject private var whisperManager = WhisperManager.shared
+    @AppStorage("asrEngine") private var savedASREngine = ASREngineChoice.whisper.rawValue
+    @AppStorage("whisperSelectedModel") private var savedWhisperModel = ""
+
     @State private var search = ""
     @State private var markedForCut: Set<Int> = []
 
@@ -355,16 +361,51 @@ struct TranscriptScriptPane: View {
                             .font(.system(size: 28, weight: .light)).foregroundStyle(.secondary)
                         Text("开启「删字即删片」文字稿剪辑")
                             .font(.callout.weight(.semibold))
-                        Text("内置 Whisper C++ 离线识别语音，支持任意时长。转写后可直接划掉废话句子一键波纹剪除，或生成精排字幕。")
-                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        HStack {
-                            Button("自动识别") { startTranscribe(clip, "auto") }
-                                .buttonStyle(.borderedProminent).tint(StudioPalette.accent)
-                            Button("普通话") { startTranscribe(clip, "zh-CN") }
-                                .buttonStyle(.bordered)
-                            Button("英语") { startTranscribe(clip, "en-US") }
-                                .buttonStyle(.bordered)
-                        }.controlSize(.small)
+                        if savedASREngine == ASREngineChoice.whisper.rawValue && !whisperManager.isReady {
+                            Text("首次使用本地 Whisper 转写需先安装 GGML 语音模型（保存在本机应用数据目录，不占用安装包体积）。")
+                                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            if whisperManager.isBusy {
+                                VStack(spacing: 6) {
+                                    Text(whisperManager.statusMessage ?? "正在准备模型…")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    if let progress = whisperManager.progress {
+                                        ProgressView(value: progress).frame(maxWidth: 240)
+                                    } else {
+                                        ProgressView().progressViewStyle(.linear).frame(maxWidth: 240)
+                                    }
+                                    Button("取消") { whisperManager.cancelOperation() }
+                                        .buttonStyle(.bordered).controlSize(.mini)
+                                        .disabled(whisperManager.statusMessage == "正在取消…")
+                                }
+                            } else {
+                                HStack {
+                                    Button("下载默认模型（574 MB）") {
+                                        Task { @MainActor in
+                                            if let installed = try? await whisperManager.downloadDefaultModel() {
+                                                savedWhisperModel = installed.filename
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(.borderedProminent).tint(StudioPalette.accent)
+                                    Button("导入 GGML 模型…") { chooseWhisperModel() }
+                                        .buttonStyle(.bordered)
+                                }.controlSize(.small)
+                                if let err = whisperManager.lastError {
+                                    Text(err).font(.caption2).foregroundStyle(.orange).multilineTextAlignment(.center)
+                                }
+                            }
+                        } else {
+                            Text("内置 Whisper C++ 离线识别语音，支持任意时长。转写后可直接划掉废话句子一键波纹剪除，或生成精排字幕。")
+                                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            HStack {
+                                Button("自动识别") { startTranscribe(clip, "auto") }
+                                    .buttonStyle(.borderedProminent).tint(StudioPalette.accent)
+                                Button("普通话") { startTranscribe(clip, "zh-CN") }
+                                    .buttonStyle(.bordered)
+                                Button("英语") { startTranscribe(clip, "en-US") }
+                                    .buttonStyle(.bordered)
+                            }.controlSize(.small)
+                        }
                     }
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -423,6 +464,21 @@ struct TranscriptScriptPane: View {
         }
         .background(StudioPalette.panel)
         .onChange(of: clip?.id) { markedForCut.removeAll() }
+    }
+
+    private func chooseWhisperModel() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "bin") ?? .data]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.message = "选择 whisper.cpp 支持的 GGML 模型文件（.bin 格式）"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { @MainActor in
+            if let imported = try? await whisperManager.importModel(from: url) {
+                savedWhisperModel = imported.filename
+            }
+        }
     }
 
     private func sentenceRow(index: Int, line: TimedTranscript.Segment) -> some View {

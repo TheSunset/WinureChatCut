@@ -19,7 +19,3 @@ IDEWorkspaceChecks.plist
 .env
 .env.*
 !.env.example
-
-# Downloaded Whisper models are large, machine-local assets. Keep the directory
-# so the build script can copy any model supplied locally.
-/Vendor/whisper/models/*.bin

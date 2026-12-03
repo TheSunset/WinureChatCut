@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Foundation
 import Speech
 
@@ -25,12 +26,88 @@ struct WhisperModelInfo: Identifiable, Hashable {
     }
 }
 
+private final class ModelDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let onProgress: @Sendable (Int64, Int64) -> Void
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
+    private var downloadedFile: URL?
+    private var lastResponse: URLResponse?
+
+    init(onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func setContinuation(_ continuation: CheckedContinuation<(URL, URLResponse), Error>) {
+        lock.lock()
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    private func finish(_ result: Result<(URL, URLResponse), Error>) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(with: result)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        onProgress(totalBytesWritten, totalBytesExpectedToWrite)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        let tempCopy = FileManager.default.temporaryDirectory
+            .appendingPathComponent("winure-whisper-dl-\(UUID().uuidString).bin")
+        do {
+            try FileManager.default.moveItem(at: location, to: tempCopy)
+            lock.lock()
+            downloadedFile = tempCopy
+            lastResponse = downloadTask.response
+            lock.unlock()
+        } catch {
+            finish(.failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let file = downloadedFile
+        let response = lastResponse ?? task.response
+        downloadedFile = nil
+        lock.unlock()
+        if let error {
+            if let file { try? FileManager.default.removeItem(at: file) }
+            finish(.failure(error))
+        } else if let file, let response {
+            finish(.success((file, response)))
+        } else {
+            finish(.failure(ProposalError.invalid("模型下载失败，请检查网络后重试。")))
+        }
+    }
+}
+
 @MainActor
 final class WhisperManager: ObservableObject {
     static let shared = WhisperManager()
 
+    nonisolated static let defaultModelFilename = "ggml-large-v3-turbo-q5_0.bin"
+    nonisolated static let defaultModelSHA256 = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
+    nonisolated static let defaultModelURL = URL(
+        string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
+    )!
+    private nonisolated static let ggmlMagic = Data([0x6c, 0x6d, 0x67, 0x67]) // "ggml"
+
     @Published private(set) var executableURL: URL?
     @Published private(set) var models: [WhisperModelInfo] = []
+    @Published private(set) var isBusy = false
+    @Published private(set) var progress: Double?
+    @Published private(set) var statusMessage: String?
+    @Published private(set) var lastError: String?
+
+    private var activeTask: Task<WhisperModelInfo, Error>?
 
     var isReady: Bool { executableURL != nil && !models.isEmpty }
 
@@ -51,28 +128,193 @@ final class WhisperManager: ObservableObject {
         return models.first { $0.filename.lowercased().contains("large-v3-turbo") } ?? models.first
     }
 
-    func importModel(from source: URL) throws -> WhisperModelInfo {
-        let files = FileManager.default
+    func cancelOperation() {
+        guard isBusy else { return }
+        statusMessage = "正在取消…"
+        activeTask?.cancel()
+    }
+
+    @discardableResult
+    func downloadDefaultModel() async throws -> WhisperModelInfo {
+        guard !isBusy else {
+            throw ProposalError.invalid("已有模型下载或导入任务正在进行中。")
+        }
+        isBusy = true
+        progress = nil
+        statusMessage = "正在连接模型下载源…"
+        lastError = nil
+
+        let task = Task<WhisperModelInfo, Error> {
+            let (tempFile, response) = try await Self.downloadFile(from: Self.defaultModelURL) { written, expected in
+                Task { @MainActor in
+                    guard self.isBusy, self.statusMessage != "正在取消…" else { return }
+                    let writtenMB = Double(written) / (1024 * 1024)
+                    if expected > 0 {
+                        let expectedMB = Double(expected) / (1024 * 1024)
+                        let pct = min(1.0, max(0.0, Double(written) / Double(expected)))
+                        self.progress = pct
+                        self.statusMessage = String(format: "正在下载默认模型 · %.0f%%（%.0f / %.0f MB）", pct * 100, writtenMB, expectedMB)
+                    } else {
+                        self.progress = nil
+                        self.statusMessage = String(format: "正在下载默认模型（已下载 %.0f MB）…", writtenMB)
+                    }
+                }
+            }
+            defer { try? FileManager.default.removeItem(at: tempFile) }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw ProposalError.invalid("模型下载失败，请检查网络后重试。")
+            }
+            try Task.checkCancellation()
+            self.progress = nil
+            self.statusMessage = "正在校验模型完整性（SHA-256）…"
+            let destination = try await Self.installModelFile(
+                from: tempFile,
+                destinationFilename: Self.defaultModelFilename,
+                expectedSHA256: Self.defaultModelSHA256
+            )
+            self.refresh()
+            guard let installed = self.models.first(where: { $0.filename == destination.lastPathComponent }) else {
+                throw ProposalError.invalid("模型安装后未能加载，请重试。")
+            }
+            return installed
+        }
+
+        activeTask = task
+        defer {
+            activeTask = nil
+            isBusy = false
+            progress = nil
+            statusMessage = nil
+        }
+        do {
+            let result = try await task.value
+            lastError = nil
+            return result
+        } catch {
+            if !Task.isCancelled && !(error is CancellationError) {
+                lastError = error.localizedDescription
+            }
+            throw error
+        }
+    }
+
+    @discardableResult
+    func importModel(from source: URL) async throws -> WhisperModelInfo {
+        guard !isBusy else {
+            throw ProposalError.invalid("已有模型下载或导入任务正在进行中。")
+        }
         guard source.pathExtension.lowercased() == "bin" else {
-            throw ProposalError.invalid("请选择 Whisper GGML 模型文件（.bin 格式）。")
+            throw ProposalError.invalid("请选择 whisper.cpp 支持的 GGML .bin 模型。")
         }
-        let attrs = try files.attributesOfItem(atPath: source.path)
-        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-        guard size > 1_000_000 else {
-            throw ProposalError.invalid("模型文件过小或已损坏，请检查后重试。")
+        isBusy = true
+        progress = nil
+        statusMessage = "正在校验并导入模型…"
+        lastError = nil
+
+        let filename = source.lastPathComponent
+        let task = Task<WhisperModelInfo, Error> {
+            let destination = try await Self.installModelFile(
+                from: source,
+                destinationFilename: filename,
+                expectedSHA256: nil
+            )
+            self.refresh()
+            guard let imported = self.models.first(where: { $0.filename == destination.lastPathComponent }) else {
+                throw ProposalError.invalid("模型导入后未能加载，请重试。")
+            }
+            return imported
         }
-        let modelsDir = try StoragePaths.root().appendingPathComponent("Models", isDirectory: true)
-        try files.createDirectory(at: modelsDir, withIntermediateDirectories: true)
-        let destination = modelsDir.appendingPathComponent(source.lastPathComponent)
-        if source.standardizedFileURL.path != destination.standardizedFileURL.path {
-            if files.fileExists(atPath: destination.path) { try files.removeItem(at: destination) }
-            try files.copyItem(at: source, to: destination)
+
+        activeTask = task
+        defer {
+            activeTask = nil
+            isBusy = false
+            progress = nil
+            statusMessage = nil
         }
-        refresh()
-        guard let imported = models.first(where: { $0.filename == destination.lastPathComponent }) else {
-            throw ProposalError.invalid("模型导入后未能加载，请重试。")
+        do {
+            let result = try await task.value
+            lastError = nil
+            return result
+        } catch {
+            if !Task.isCancelled && !(error is CancellationError) {
+                lastError = error.localizedDescription
+            }
+            throw error
         }
-        return imported
+    }
+
+    private nonisolated static func downloadFile(
+        from url: URL,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws -> (URL, URLResponse) {
+        let delegate = ModelDownloadDelegate(onProgress: onProgress)
+        let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+        let downloadTask = session.downloadTask(with: url)
+        return try await withTaskCancellationHandler {
+            defer { session.finishTasksAndInvalidate() }
+            return try await withCheckedThrowingContinuation { continuation in
+                delegate.setContinuation(continuation)
+                downloadTask.resume()
+            }
+        } onCancel: {
+            downloadTask.cancel()
+            session.invalidateAndCancel()
+        }
+    }
+
+    private nonisolated static func installModelFile(
+        from source: URL,
+        destinationFilename: String,
+        expectedSHA256: String?
+    ) async throws -> URL {
+        let worker = Task.detached(priority: .utility) {
+            let files = FileManager.default
+            let modelsDir = try StoragePaths.root().appendingPathComponent("Models", isDirectory: true)
+            try files.createDirectory(at: modelsDir, withIntermediateDirectories: true)
+
+            let staged = modelsDir.appendingPathComponent(".model-\(UUID().uuidString)")
+            defer { try? files.removeItem(at: staged) }
+
+            try Task.checkCancellation()
+            try files.copyItem(at: source, to: staged)
+
+            let reader = try FileHandle(forReadingFrom: staged)
+            defer { try? reader.close() }
+
+            guard let header = try reader.read(upToCount: 4),
+                  header == Self.ggmlMagic,
+                  let size = try staged.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size > 1_000_000 else {
+                throw ProposalError.invalid("请选择 whisper.cpp 支持的 GGML .bin 模型。")
+            }
+
+            if let expectedSHA256 {
+                var hash = SHA256()
+                hash.update(data: header)
+                while let chunk = try reader.read(upToCount: 1_048_576), !chunk.isEmpty {
+                    try Task.checkCancellation()
+                    hash.update(data: chunk)
+                }
+                let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
+                guard digest == expectedSHA256 else {
+                    throw ProposalError.invalid("模型校验未通过（SHA-256 不匹配），请重新下载。")
+                }
+            }
+
+            try Task.checkCancellation()
+            let destination = modelsDir.appendingPathComponent(destinationFilename)
+            if files.fileExists(atPath: destination.path) {
+                _ = try files.replaceItemAt(destination, withItemAt: staged)
+            } else {
+                try files.moveItem(at: staged, to: destination)
+            }
+            return destination
+        }
+        return try await withTaskCancellationHandler(
+            operation: { try await worker.value },
+            onCancel: { worker.cancel() }
+        )
     }
 
     nonisolated static func findExecutable() -> URL? {
@@ -89,14 +331,12 @@ final class WhisperManager: ObservableObject {
 
     nonisolated static func discoverModels() -> [WhisperModelInfo] {
         let files = FileManager.default
-        let cwd = URL(fileURLWithPath: files.currentDirectoryPath, isDirectory: true)
         var dirs: [(URL, Bool)] = []
-        if let res = Bundle.main.resourceURL?.appendingPathComponent("Models", isDirectory: true) {
-            dirs.append((res, true))
-        }
-        dirs.append((cwd.appendingPathComponent("Vendor/whisper/models", isDirectory: true), true))
         if let userRoot = try? StoragePaths.root() {
             dirs.append((userRoot.appendingPathComponent("Models", isDirectory: true), false))
+        }
+        if let res = Bundle.main.resourceURL?.appendingPathComponent("Models", isDirectory: true) {
+            dirs.append((res, true))
         }
 
         var seen: Set<String> = []

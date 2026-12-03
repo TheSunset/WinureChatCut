@@ -7,14 +7,12 @@
 需要 macOS 15 或更新版和 Xcode 26 或更新版。你可以直接用 Xcode 打开 `WinureChatCut.xcodeproj` 按 `⌘R` 运行调试，或在项目根目录执行命令行构建：
 
 ```bash
-# 可选：下载离线 Whisper 转写模型（约 574 MB）
-bash scripts/download-whisper-model.sh
 # 构建通用二进制发布包（调用 xcodebuild）
 bash build.sh
 open build/WinureChatCut.app
 ```
 
-模型没有存放在 Git 仓库中。需要使用 Whisper 离线转写时，请先运行下载脚本；不下载也可以构建和使用剪辑功能，之后还可在应用中导入模型。详见[安装离线 Whisper 模型](#安装离线-whisper-模型)。
+Whisper 离线转写模型（约 574 MB）不随应用包分发，以保持安装包轻量。启动应用后，可在「模型设置」或「听写文稿」面板中一键点击 **「下载默认模型」**（自动校验 SHA-256），或点击 **「导入 GGML 模型…」** 导入本地 `.bin` 文件。详见[安装离线 Whisper 模型](#安装离线-whisper-模型)。
 
 ## 使用
 
@@ -86,14 +84,10 @@ DMG 包含 Intel 和 Apple Silicon 通用应用及 Whisper 引擎。归档会跳
 
 ### 安装离线 Whisper 模型
 
-模型文件体积较大，不包含在 Git 仓库中。克隆后，如需将当前使用的模型打包到应用，可在项目根目录执行：
+模型文件体积较大，不会打进 Git 仓库或 `.app` 安装包。仓库内置 `whisper-cli` 引擎，首次使用本地 Whisper 转写时，可通过以下任一方式安装模型：
 
-```bash
-bash scripts/download-whisper-model.sh
-bash build.sh
-```
-
-下载约 574 MB，脚本会校验 SHA-256；重复运行时会复用校验通过的模型。构建脚本会将该目录中的 `.bin` 模型复制进应用包。也可以在应用的转录设置中导入已下载的 Whisper GGML `.bin` 模型，应用会将其复制到用户数据目录，无需重新构建。仓库自带 `whisper-cli`；若缺少模型，Whisper 转写不可用。
+1. **应用内一键下载（推荐）**：打开「模型设置」或编辑器左上角「听写文稿」面板，点击 **「下载默认模型（约 574 MB）」**，应用会自动下载 `ggml-large-v3-turbo-q5_0.bin`，校验 GGML 文件头与 SHA-256，并保存到 `~/Library/Application Support/WinureChatCut/Models/`。
+2. **应用内导入本地模型**：在「模型设置」或「听写文稿」面板点击 **「导入 GGML 模型…」**，选择已下载的任意 whisper.cpp GGML `.bin` 文件（如 `large-v3-turbo`、`small`、`medium` 等），应用会校验文件格式后复制到用户数据目录，支持多模型并存切换。
 
 本地构建采用临时签名；外部分发需要 Developer ID 签名与公证。可用下面的命令验证合成、导出、提案和两种旧工程包读取流程。测试所需的 FFmpeg 只用于生成样例。
 

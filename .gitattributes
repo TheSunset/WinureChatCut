@@ -1,6 +1,5 @@
-# Do not attempt textual diffs for bundled executable or downloaded model assets.
+# Do not attempt textual diffs for bundled executable.
 Vendor/whisper/whisper-cli binary
-Vendor/whisper/models/*.bin binary
 
 # Keep source and project metadata consistent across developer environments.
 *.swift text eol=lf

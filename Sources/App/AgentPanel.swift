@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum StudioPalette {
     static let accent = Color(red: 0.95, green: 0.48, blue: 0.24)
@@ -117,7 +118,7 @@ struct ModelSettings: View {
                     Circle()
                         .fill(whisperManager.isReady ? Color.green : Color.orange)
                         .frame(width: 7, height: 7)
-                    Text(whisperManager.isReady ? "内置 Whisper 已就绪" : "未检测到 Whisper 模型")
+                    Text(whisperManager.isReady ? "Whisper 模型已就绪" : "需要安装 Whisper 模型")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Picker("转写引擎", selection: $asrEngine) {
@@ -128,12 +129,43 @@ struct ModelSettings: View {
                 if asrEngine == ASREngineChoice.whisper.rawValue {
                     HStack {
                         Picker("离线模型", selection: $whisperModel) {
-                            Text("自动选择最佳内置模型").tag("")
+                            Text("自动选择最佳模型").tag("")
                             ForEach(whisperManager.models) { item in
                                 Text(item.displayName).tag(item.filename)
                             }
                         }
-                        Button("导入 .bin 模型…") { importWhisperModel() }
+                        .disabled(whisperManager.isBusy)
+                    }
+                    HStack(spacing: 8) {
+                        Button("下载默认模型（约 574 MB）") { downloadWhisperModel() }
+                            .buttonStyle(.borderedProminent)
+                            .tint(StudioPalette.accent)
+                            .disabled(whisperManager.isBusy)
+                        Button("导入 GGML 模型…") { importWhisperModel() }
+                            .buttonStyle(.bordered)
+                            .disabled(whisperManager.isBusy)
+                        Spacer()
+                    }
+                    .controlSize(.small)
+                    if whisperManager.isBusy {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(whisperManager.statusMessage ?? "正在处理模型…")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("取消") { whisperManager.cancelOperation() }
+                                    .buttonStyle(.borderless)
+                                    .font(.caption)
+                                    .disabled(whisperManager.statusMessage == "正在取消…")
+                            }
+                            if let progress = whisperManager.progress {
+                                ProgressView(value: progress)
+                            } else {
+                                ProgressView().progressViewStyle(.linear)
+                            }
+                        }
+                    } else if let modelError = whisperManager.lastError {
+                        Text(modelError).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
                     }
                 }
             }
@@ -178,19 +210,40 @@ struct ModelSettings: View {
         }
     }
 
+    private func downloadWhisperModel() {
+        setupError = nil
+        Task { @MainActor in
+            do {
+                let installed = try await whisperManager.downloadDefaultModel()
+                whisperModel = installed.filename
+                savedWhisperModel = installed.filename
+            } catch {
+                if !Task.isCancelled && !(error is CancellationError) {
+                    setupError = error.localizedDescription
+                }
+            }
+        }
+    }
+
     private func importWhisperModel() {
         let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "bin") ?? .data]
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.message = "选择 Whisper GGML 模型文件（例如 ggml-large-v3-turbo-q5_0.bin 或 ggml-small-q5_1.bin）"
+        panel.message = "选择 whisper.cpp 支持的 GGML 模型文件（例如 ggml-large-v3-turbo-q5_0.bin 或 ggml-small-q5_1.bin）"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let imported = try whisperManager.importModel(from: url)
-            whisperModel = imported.filename
-            setupError = nil
-        } catch {
-            setupError = error.localizedDescription
+        setupError = nil
+        Task { @MainActor in
+            do {
+                let imported = try await whisperManager.importModel(from: url)
+                whisperModel = imported.filename
+                savedWhisperModel = imported.filename
+            } catch {
+                if !Task.isCancelled && !(error is CancellationError) {
+                    setupError = error.localizedDescription
+                }
+            }
         }
     }
 

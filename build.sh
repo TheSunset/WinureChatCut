@@ -3,10 +3,6 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-if ! compgen -G "Vendor/whisper/models/*.bin" > /dev/null; then
-    printf '提示：未找到 Whisper 模型，应用仍可构建，但 Whisper 转写需要模型。\n运行 bash scripts/download-whisper-model.sh 下载后重新构建，或稍后在应用中导入模型。\n' >&2
-fi
-
 stage="$(mktemp -d "${TMPDIR:-/tmp}/winurechatcut-build.XXXXXXXX")"
 release=""
 cleanup() {
