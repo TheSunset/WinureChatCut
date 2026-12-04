@@ -15,6 +15,10 @@ enum ColorFilterPreset: String, Codable, CaseIterable, Identifiable {
     case cleanBright = "clean_bright"
     case cyberNeon = "cyber_neon"
     case noirMono = "noir_mono"
+    case logToRec709 = "log_to_rec709"
+    case film70s = "film_70s"
+    case moodyCinema = "moody_cinema"
+    case warmNostalgia = "warm_nostalgia"
 
     var id: String { rawValue }
 
@@ -26,6 +30,10 @@ enum ColorFilterPreset: String, Codable, CaseIterable, Identifiable {
         case .cleanBright: "清透人像"
         case .cyberNeon: "赛博霓虹"
         case .noirMono: "黑白纪实"
+        case .logToRec709: "Log 还原 Rec.709"
+        case .film70s: "70年代复古胶片"
+        case .moodyCinema: "深邃情绪电影"
+        case .warmNostalgia: "温暖怀旧人像"
         }
     }
 }
@@ -510,6 +518,7 @@ struct Clip: Codable, Identifiable, Hashable {
     var sharpen: Double?
     var filmGrain: Double?
     var glitchSplit: Double?
+    var beautySmooth: Double?
     var offsetX: Double?
     var offsetY: Double?
     var rotation: Double?
@@ -607,6 +616,7 @@ struct Clip: Codable, Identifiable, Hashable {
         audioPart.sharpen = nil
         audioPart.filmGrain = nil
         audioPart.glitchSplit = nil
+        audioPart.beautySmooth = nil
         audioPart.offsetX = nil
         audioPart.offsetY = nil
         audioPart.rotation = nil
@@ -646,6 +656,7 @@ struct Clip: Codable, Identifiable, Hashable {
             && (0.0...2.0).contains(sharpen ?? 0)
             && (0.0...1.0).contains(filmGrain ?? 0)
             && (0.0...1.0).contains(glitchSplit ?? 0)
+            && (0.0...1.0).contains(beautySmooth ?? 0)
             && (-1.0...1.0).contains(offsetX ?? 0)
             && (-1.0...1.0).contains(offsetY ?? 0)
             && (-180.0...180.0).contains(rotation ?? 0)
@@ -1064,6 +1075,37 @@ final class StudioVideoCompositor: NSObject, AVVideoCompositing, @unchecked Send
                 ])
         case .noirMono:
             image = image.applyingFilter("CIPhotoEffectNoir")
+        case .logToRec709:
+            image = image
+                .applyingFilter("CIColorControls", parameters: [
+                    kCIInputContrastKey: 1.24,
+                    kCIInputSaturationKey: 1.28,
+                    kCIInputBrightnessKey: -0.02
+                ])
+                .applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1.08])
+        case .film70s:
+            image = image
+                .applyingFilter("CIPhotoEffectFade")
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 5400, y: -10)
+                ])
+                .applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 1.06, kCIInputSaturationKey: 0.94])
+        case .moodyCinema:
+            image = image
+                .applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: -0.18])
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 7200, y: -6)
+                ])
+                .applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 1.18, kCIInputSaturationKey: 0.86])
+        case .warmNostalgia:
+            image = image
+                .applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 5200, y: 6)
+                ])
+                .applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 1.04, kCIInputSaturationKey: 1.08, kCIInputBrightnessKey: 0.03])
         }
 
         let ev = clip.exposure ?? 0
@@ -1103,6 +1145,17 @@ final class StudioVideoCompositor: NSObject, AVVideoCompositing, @unchecked Send
         }
         if let sharp = clip.sharpen, sharp > 0.02 {
             image = image.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: sharp])
+        }
+        if let beauty = clip.beautySmooth, beauty > 0.02 {
+            let smoothed = image
+                .applyingFilter("CINoiseReduction", parameters: [
+                    "inputNoiseLevel": 0.015 + beauty * 0.045,
+                    "inputSharpness": 0.35
+                ])
+                .applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: beauty * 0.14])
+                .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.0 + beauty * 0.04])
+            let alpha = CGFloat(min(0.82, beauty * 0.78))
+            image = Self.multiplyAlpha(smoothed, by: alpha).composited(over: image).cropped(to: canvasRect)
         }
         if let vig = clip.vignette, vig > 0.02 {
             image = image.applyingFilter("CIVignette", parameters: [

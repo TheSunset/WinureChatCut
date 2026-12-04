@@ -53,7 +53,15 @@ enum LinkedMediaDownload {
         defer { try? FileManager.default.removeItem(at: temporary) }
         try Task.checkCancellation()
         let metadata = try temporary.resourceValues(forKeys: [.fileSizeKey])
-        let description = try mediaDescription(for: rawResponse, bytes: Int64(metadata.fileSize ?? 0))
+        let description: (name: String, type: UTType)
+        do {
+            description = try mediaDescription(for: rawResponse, bytes: Int64(metadata.fileSize ?? 0))
+        } catch Failure.notMedia {
+            if let ytdlp = findYTDLP() {
+                return try await downloadViaYTDLP(executable: ytdlp, source: source, into: directory)
+            }
+            throw Failure.notMedia
+        }
         let files = FileManager.default
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         let destination = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -95,6 +103,49 @@ enum LinkedMediaDownload {
 
     private static func isSupported(_ type: UTType) -> Bool {
         type.conforms(to: .movie) || type.conforms(to: .audio) || type.conforms(to: .image)
+    }
+
+    private static func findYTDLP() -> URL? {
+        let candidates = [
+            "/opt/homebrew/bin/yt-dlp",
+            "/usr/local/bin/yt-dlp",
+            "/usr/bin/yt-dlp"
+        ]
+        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        return nil
+    }
+
+    /// Fallback for video webpage URLs (YouTube / Bilibili / X / TikTok) when `yt-dlp` is installed locally.
+    private static func downloadViaYTDLP(executable: URL, source: URL, into directory: URL) async throws -> File {
+        let files = FileManager.default
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: destination, withIntermediateDirectories: false)
+        let template = destination.appendingPathComponent("%(title).45s.%(ext)s").path
+
+        return try await Task.detached(priority: .userInitiated) {
+            let process = Process()
+            process.executableURL = executable
+            process.arguments = [
+                "--no-playlist",
+                "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
+                "--merge-output-format", "mp4",
+                "-o", template,
+                source.absoluteString
+            ]
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0,
+                  let items = try? files.contentsOfDirectory(at: destination, includingPropertiesForKeys: [.isRegularFileKey]),
+                  let downloaded = items.first(where: { !$0.lastPathComponent.hasPrefix(".") }) else {
+                try? files.removeItem(at: destination)
+                throw Failure.notMedia
+            }
+            let type = UTType(filenameExtension: downloaded.pathExtension) ?? .mpeg4Movie
+            return File(url: downloaded, type: type)
+        }.value
     }
 
     private final class DownloadPolicy: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {

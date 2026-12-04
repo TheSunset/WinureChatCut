@@ -345,6 +345,10 @@ private struct ClipInspector: View {
                                 get: { edit.glitchSplit ?? 0 },
                                 set: { edit.glitchSplit = $0 < 0.02 ? nil : $0 }
                             ), range: 0.0...1.0)
+                            sliderRow("人像美颜磨皮", value: Binding(
+                                get: { edit.beautySmooth ?? 0 },
+                                set: { edit.beautySmooth = $0 < 0.02 ? nil : $0 }
+                            ), range: 0.0...1.0)
                         }.padding(4)
                     }.disabled(locked)
 
