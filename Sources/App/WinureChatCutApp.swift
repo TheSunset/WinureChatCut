@@ -3118,10 +3118,11 @@ final class ScreenRecorderController: NSObject, ObservableObject {
         }
 
         func finish() async -> URL? {
-            lock.lock()
-            let wasStarted = started
-            finished = true
-            lock.unlock()
+            let wasStarted = lock.withLock {
+                let s = started
+                finished = true
+                return s
+            }
             guard wasStarted else { return nil }
             videoInput.markAsFinished()
             audioInput.markAsFinished()

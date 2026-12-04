@@ -1025,7 +1025,7 @@ enum MediaAnalysis {
         let maxBlockFrames: AVAudioFrameCount = 4096
         try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: maxBlockFrames)
         try engine.start()
-        playerNode.scheduleBuffer(inputBuffer, at: nil, options: [], completionHandler: nil)
+        scheduleOfflineBuffer(inputBuffer, on: playerNode)
         playerNode.play()
 
         var renderedLeft = [Float]()
@@ -1098,6 +1098,10 @@ enum MediaAnalysis {
             offset += n
         }
         return outURL
+    }
+
+    private static func scheduleOfflineBuffer(_ buffer: AVAudioPCMBuffer, on player: AVAudioPlayerNode) {
+        player.scheduleBuffer(buffer)
     }
 
     private static func applyVoiceIsolationExpander(left: inout [Float], right: inout [Float], sampleRate: Double, strength: Float) {

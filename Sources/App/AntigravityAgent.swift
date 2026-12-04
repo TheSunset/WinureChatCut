@@ -583,7 +583,7 @@ final class AntigravityChat: ObservableObject {
         generation = current
         let snapshot = document
 
-        Task {
+        Task { [self] in
             do {
                 let client: AntigravityACPProcess
                 if let existing = process {

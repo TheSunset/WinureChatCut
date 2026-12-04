@@ -23,7 +23,7 @@ final class CodexConnection {
         guard !switchingLogin else { throw ProposalError.invalid("正在切换 Codex 登录，请稍后重试。") }
         if let process { return process }
         if let starting { return try await starting.value }
-        let attempt = Task {
+        let attempt = Task { [self] in
             defer { starting = nil }
             let client = try await start()
             if shuttingDown {

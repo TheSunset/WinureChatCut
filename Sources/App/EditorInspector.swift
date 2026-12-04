@@ -219,22 +219,22 @@ private struct ClipInspector: View {
                     GroupBox("转场、画面变换与蒙版") {
                         VStack(alignment: .leading, spacing: 8) {
                             Picker("入场转场", selection: Binding(
-                                get: { edit.transitionIn ?? .none },
-                                set: { edit.transitionIn = $0 == .none ? nil : $0 }
+                                get: { edit.transitionIn ?? VideoTransitionPreset.none },
+                                set: { edit.transitionIn = $0 == VideoTransitionPreset.none ? nil : $0 }
                             )) {
                                 ForEach(VideoTransitionPreset.allCases) { tr in
                                     Text(tr.label).tag(tr)
                                 }
                             }
-                            if let tr = edit.transitionIn, tr != .none {
+                            if let tr = edit.transitionIn, tr != VideoTransitionPreset.none {
                                 sliderRow("转场时长(s)", value: Binding(
                                     get: { edit.transitionDuration ?? 0.5 },
                                     set: { edit.transitionDuration = abs($0 - 0.5) < 0.02 ? nil : $0 }
                                 ), range: 0.1...2.5)
                             }
                             Picker("几何蒙版", selection: Binding(
-                                get: { edit.maskShape ?? .none },
-                                set: { edit.maskShape = $0 == .none ? nil : $0 }
+                                get: { edit.maskShape ?? MaskShape.none },
+                                set: { edit.maskShape = $0 == MaskShape.none ? nil : $0 }
                             )) {
                                 ForEach(MaskShape.allCases) { shape in
                                     Text(shape.label).tag(shape)
