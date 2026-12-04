@@ -157,6 +157,160 @@ enum MCPToolCatalog {
             ]
         ],
         [
+            "name": "clean_script",
+            "description": "Detect spoken filler words (嗯/啊/呃/那个/um/uh/like...) in a clip's transcript so they can be cleanly cut.",
+            "inputSchema": [
+                "type": "object",
+                "required": ["clipID"],
+                "properties": [
+                    "clipID": ["type": "string"],
+                    "extraFillers": ["type": "array", "items": ["type": "string"]],
+                    "sessionId": ["type": "string"],
+                    "projectPath": ["type": "string"]
+                ],
+                "additionalProperties": false
+            ]
+        ],
+        [
+            "name": "validate_project",
+            "description": "Run a full health check on the project: missing/offline media, missing LUTs, invalid trims, and same-track overlaps.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "sessionId": ["type": "string"],
+                    "projectPath": ["type": "string"]
+                ],
+                "additionalProperties": false
+            ]
+        ],
+        [
+            "name": "search_fonts",
+            "description": "Search available macOS system and custom fonts installed on this Mac for captions and motion graphics.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "query": ["type": "string", "description": "Optional font name filter."]
+                ],
+                "additionalProperties": false
+            ]
+        ],
+        [
+            "name": "auto_reframe",
+            "description": "Run Apple Vision face-tracking on a video clip and attach smooth pan/zoom keyframes to keep the speaker centered.",
+            "inputSchema": [
+                "type": "object",
+                "required": ["clipID"],
+                "properties": [
+                    "clipID": ["type": "string"],
+                    "zoom": ["type": "number", "description": "1.0–2.0, default 1.15."],
+                    "sessionId": ["type": "string"],
+                    "projectPath": ["type": "string"]
+                ],
+                "additionalProperties": false
+            ]
+        ],
+        [
+            "name": "render_html_effect",
+            "description": "Render custom HTML/CSS/JS/Canvas motion graphics (with transparent background and per-frame `window.renderFrame(frame, time, duration, progress, width, height)`) via native WebKit into a ProRes 4444 + Alpha MOV clip and place it on a video track.",
+            "inputSchema": [
+                "type": "object",
+                "required": ["html"],
+                "properties": [
+                    "html": ["type": "string", "description": "Full HTML document string with transparent background."],
+                    "title": ["type": "string", "description": "Clip display title."],
+                    "duration": ["type": "number", "description": "Duration in seconds (0.3–20, default 3.0)."],
+                    "lane": ["type": "integer", "description": "Target positive video track (default 2)."],
+                    "position": ["type": "number", "description": "Timeline start position in seconds (default 0 or end)."],
+                    "sessionId": ["type": "string"],
+                    "projectPath": ["type": "string"]
+                ],
+                "additionalProperties": false
+            ]
+        ],
+        [
+            "name": "manage_design_style",
+            "description": "List, apply, or save reusable brand Design Styles (caption style, accent color, color filter preset) without any subscription gate.",
+            "inputSchema": [
+                "type": "object",
+                "required": ["action"],
+                "properties": [
+                    "action": ["type": "string", "enum": ["list", "apply", "save"]],
+                    "name": ["type": "string", "description": "Style name to apply or save."],
+                    "accentHex": ["type": "string", "description": "Hex accent color like #F59E0B when saving."],
+                    "sessionId": ["type": "string"],
+                    "projectPath": ["type": "string"]
+                ],
+                "additionalProperties": false
+            ]
+        ],
+        [
+            "name": "manage_motion_graphics",
+            "description": "Add, list, or clear animated Motion Graphic overlays (title_card, lower_third, callout_badge, chapter_banner) on the active timeline.",
+            "inputSchema": [
+                "type": "object",
+                "required": ["action"],
+                "properties": [
+                    "action": ["type": "string", "enum": ["list", "add", "remove", "clear"]],
+                    "overlayID": ["type": "string"],
+                    "kind": ["type": "string", "enum": ["title_card", "lower_third", "callout_badge", "chapter_banner"]],
+                    "start": ["type": "number"],
+                    "end": ["type": "number"],
+                    "title": ["type": "string"],
+                    "subtitle": ["type": "string"],
+                    "accentHex": ["type": "string"],
+                    "position": ["type": "string", "enum": ["bottom", "middle", "top"]],
+                    "sessionId": ["type": "string"],
+                    "projectPath": ["type": "string"]
+                ],
+                "additionalProperties": false
+            ]
+        ],
+        [
+            "name": "detect_beats",
+            "description": "Detect music beats and estimate BPM for a timeline audio/video clip to aid beat-synced cutting.",
+            "inputSchema": [
+                "type": "object",
+                "required": ["clipID"],
+                "properties": [
+                    "clipID": ["type": "string"],
+                    "sensitivity": ["type": "number", "description": "0.0–1.0, default 0.5; higher detects more beats."],
+                    "sessionId": ["type": "string"],
+                    "projectPath": ["type": "string"]
+                ],
+                "additionalProperties": false
+            ]
+        ],
+        [
+            "name": "isolate_voice",
+            "description": "Apply or disable native offline Voice Isolation (noise/hum/reverb reduction) and optional EQ/compressor/reverb on a clip.",
+            "inputSchema": [
+                "type": "object",
+                "required": ["clipID"],
+                "properties": [
+                    "clipID": ["type": "string"],
+                    "enabled": ["type": "boolean", "description": "Set true to enable Voice Isolation (default true), false to revert to original audio."],
+                    "strength": ["type": "number", "description": "0.1–1.0, default 0.8."],
+                    "sessionId": ["type": "string"],
+                    "projectPath": ["type": "string"]
+                ],
+                "additionalProperties": false
+            ]
+        ],
+        [
+            "name": "analyze_multicam_sync",
+            "description": "Synchronize multiple camera or external recorder clips on the timeline using two-stage FFT audio cross-correlation and clock drift estimation.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "clipIDs": ["type": "array", "items": ["type": "string"], "description": "Optional subset of clip IDs to sync; defaults to all timeline clips with audio."],
+                    "referenceClipID": ["type": "string", "description": "Optional master reference clip ID."],
+                    "sessionId": ["type": "string"],
+                    "projectPath": ["type": "string"]
+                ],
+                "additionalProperties": false
+            ]
+        ],
+        [
             "name": "inspect_frames",
             "description": "Render a labeled multi-frame contact sheet PNG for a video clip and detect face safe-zones.",
             "inputSchema": [
@@ -330,7 +484,7 @@ enum MCPToolCatalog {
             }
             return [.text(try encodeJSON(result))]
 
-        case "read_transcript", "find_transcript", "detect_silences", "detect_scene_cuts", "inspect_frames":
+        case "read_transcript", "find_transcript", "detect_silences", "detect_scene_cuts", "detect_beats", "analyze_multicam_sync", "clean_script", "validate_project", "search_fonts", "inspect_frames":
             let url = try resolveProjectURL()
             let doc = try ProjectDocument.load(url)
             return try await executeReadAnalysis(name: name, arguments: arguments, document: doc, includeImageBlock: true)
@@ -340,6 +494,50 @@ enum MCPToolCatalog {
             let original = try ProjectDocument.load(url)
             var doc = original
             let result = try await transcribeAndApply(arguments: arguments, document: &doc)
+            try saveMediaResult(doc, basedOn: original, to: url)
+            return [.text(try encodeJSON(result))]
+
+        case "isolate_voice":
+            let url = try resolveProjectURL()
+            let original = try ProjectDocument.load(url)
+            var doc = original
+            let result = try await isolateVoiceAndApply(arguments: arguments, document: &doc)
+            try saveMediaResult(doc, basedOn: original, to: url)
+            return [.text(try encodeJSON(result))]
+
+        case "manage_design_style":
+            let url = try resolveProjectURL()
+            let original = try ProjectDocument.load(url)
+            var doc = original
+            let result = try mutateDesignStyle(arguments: arguments, document: &doc)
+            if arguments["action"] as? String == "apply" {
+                try saveMediaResult(doc, basedOn: original, to: url)
+            }
+            return [.text(try encodeJSON(result))]
+
+        case "manage_motion_graphics":
+            let url = try resolveProjectURL()
+            let original = try ProjectDocument.load(url)
+            var doc = original
+            let result = try mutateMotionGraphics(arguments: arguments, document: &doc)
+            if arguments["action"] as? String != "list" {
+                try saveMediaResult(doc, basedOn: original, to: url)
+            }
+            return [.text(try encodeJSON(result))]
+
+        case "render_html_effect":
+            let url = try resolveProjectURL()
+            let original = try ProjectDocument.load(url)
+            var doc = original
+            let result = try await renderHTMLEffectAndPlace(arguments: arguments, document: &doc)
+            try saveMediaResult(doc, basedOn: original, to: url)
+            return [.text(try encodeJSON(result))]
+
+        case "auto_reframe":
+            let url = try resolveProjectURL()
+            let original = try ProjectDocument.load(url)
+            var doc = original
+            let result = try await autoReframeAndApply(arguments: arguments, document: &doc)
             try saveMediaResult(doc, basedOn: original, to: url)
             return [.text(try encodeJSON(result))]
 
@@ -451,6 +649,72 @@ enum MCPToolCatalog {
                 "cuts": cuts.map { ["timelineTime": $0.timelineTime, "sourceTime": $0.sourceTime, "distance": $0.distance] }
             ]))]
 
+        case "detect_beats":
+            let clip = try targetClip()
+            let sensitivity = arguments["sensitivity"] as? Double ?? 0.5
+            let result = try await MediaAnalysis.detectBeats(in: clip, sensitivity: sensitivity)
+            return [.text(try encodeJSON([
+                "clipID": result.clipID.uuidString,
+                "clipName": result.clipName,
+                "bpm": result.bpm,
+                "count": result.beats.count,
+                "beats": result.beats.map { [
+                    "timelineTime": $0.timelineTime,
+                    "sourceTime": $0.sourceTime,
+                    "strength": $0.strength
+                ] }
+            ]))]
+
+        case "analyze_multicam_sync":
+            let allClips = Timeline.positioned(document.clips)
+            let requestedIDs = Set((arguments["clipIDs"] as? [String] ?? []).compactMap(UUID.init(uuidString:)))
+            let targetClips = requestedIDs.isEmpty
+                ? allClips.filter { $0.hasAudio != false }
+                : allClips.filter { requestedIDs.contains($0.id) }
+            let refID = (arguments["referenceClipID"] as? String).flatMap(UUID.init(uuidString:))
+            let report = try await MediaAnalysis.analyzeMulticamSync(clips: targetClips, referenceClipID: refID)
+            return [.text(try encodeJSON([
+                "referenceClipID": report.referenceClipID.uuidString,
+                "referenceClipName": report.referenceClipName,
+                "summary": report.summary,
+                "alignments": report.alignments.map { item -> [String: Any] in
+                    var entry: [String: Any] = [
+                        "clipID": item.clipID.uuidString,
+                        "clipName": item.clipName,
+                        "isReference": item.isReference,
+                        "offsetSeconds": item.offsetSeconds,
+                        "timelinePosition": item.timelinePosition,
+                        "confidence": item.confidence,
+                        "suggestedLane": item.suggestedLane
+                    ]
+                    if let ppm = item.driftPPM { entry["driftPPM"] = ppm }
+                    return entry
+                }
+            ]))]
+
+        case "clean_script":
+            let clip = try targetClip()
+            let extra = arguments["extraFillers"] as? [String] ?? []
+            let fillers = MediaAnalysis.detectFillerWords(in: clip, transcripts: document.transcripts ?? [], extraFillers: extra)
+            return [.text(try encodeJSON([
+                "clipID": clip.id.uuidString,
+                "count": fillers.count,
+                "fillers": fillers.map { ["timelineStart": $0.timelineStart, "timelineEnd": $0.timelineEnd, "word": $0.word] }
+            ]))]
+
+        case "validate_project":
+            let issues = MediaAnalysis.validateProject(document)
+            return [.text(try encodeJSON([
+                "healthy": issues.isEmpty,
+                "issueCount": issues.count,
+                "issues": issues.map { ["severity": $0.severity, "category": $0.category, "message": $0.message] }
+            ]))]
+
+        case "search_fonts":
+            let query = arguments["query"] as? String ?? ""
+            let fonts = MediaAnalysis.searchSystemFonts(query: query)
+            return [.text(try encodeJSON(["count": fonts.count, "fonts": fonts]))]
+
         case "inspect_frames":
             let clip = try targetClip()
             let count = arguments["count"] as? Int ?? 6
@@ -546,6 +810,195 @@ enum MCPToolCatalog {
     }
 
     @MainActor
+    static func autoReframeAndApply(arguments: [String: Any], document: inout ProjectDocument) async throws -> [String: Any] {
+        guard let rawID = arguments["clipID"] as? String, let clipID = UUID(uuidString: rawID),
+              let idx = document.clips.firstIndex(where: { $0.id == clipID }) else {
+            throw ProposalError.invalid("未找到指定 clipID 的时间线片段。")
+        }
+        let zoom = arguments["zoom"] as? Double ?? 1.15
+        let target = document.clips[idx]
+        let keyframes = try await MediaAnalysis.generateFaceTrackingKeyframes(for: target, targetZoom: zoom)
+        document.clips[idx].keyframes = keyframes
+        return [
+            "clipID": target.id.uuidString,
+            "clipName": target.name,
+            "keyframeCount": keyframes.count,
+            "zoom": zoom
+        ]
+    }
+
+    static func renderHTMLEffectAndPlace(arguments: [String: Any], document: inout ProjectDocument) async throws -> [String: Any] {
+        guard let html = arguments["html"] as? String, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ProposalError.invalid("请提供要渲染的 HTML 代码。")
+        }
+        let title = (arguments["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let duration = arguments["duration"] as? Double ?? 3.0
+        let lane = max(1, min(32, arguments["lane"] as? Int ?? 2))
+        let canvas = document.effectiveCanvas
+        var clip = try await HTMLMotionRenderer.renderToClip(
+            html: html,
+            title: (title?.isEmpty == false ? title! : "HTML 动效"),
+            duration: duration,
+            width: canvas.width,
+            height: canvas.height,
+            fps: canvas.fps
+        )
+        clip.lane = lane
+        if let pos = arguments["position"] as? Double, pos >= 0 {
+            clip.position = pos
+        } else {
+            clip.position = 0
+        }
+        var pool = document.media ?? []
+        pool.append(clip)
+        document.media = pool
+        document.clips.append(clip)
+        var lanesSet = document.timelineLanes ?? []
+        lanesSet.insert(lane)
+        document.timelineLanes = lanesSet
+        return [
+            "clipID": clip.id.uuidString,
+            "title": clip.name,
+            "lane": lane,
+            "position": clip.position ?? 0,
+            "duration": clip.length,
+            "filePath": clip.url.path
+        ]
+    }
+
+    static func mutateDesignStyle(arguments: [String: Any], document: inout ProjectDocument) throws -> [String: Any] {
+        let action = (arguments["action"] as? String ?? "list").lowercased()
+        let all = DesignStyleStore.allStyles()
+        switch action {
+        case "list":
+            return [
+                "activeStyle": document.designStyle?.name ?? "",
+                "styles": all.map { [
+                    "id": $0.id.uuidString,
+                    "name": $0.name,
+                    "accentHex": $0.accentHex,
+                    "captionPreset": $0.captionStyle.preset.rawValue,
+                    "defaultFilter": $0.defaultFilter.rawValue
+                ] }
+            ]
+        case "apply":
+            guard let name = arguments["name"] as? String,
+                  let matched = all.first(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
+                throw ProposalError.invalid("未找到指定名称的 Design Style 预设。")
+            }
+            document.designStyle = matched
+            document.captionStyle = matched.captionStyle
+            if matched.defaultFilter != .none {
+                for i in document.clips.indices where document.clips[i].track > 0 {
+                    document.clips[i].colorFilter = matched.defaultFilter
+                }
+            }
+            return ["applied": matched.name, "accentHex": matched.accentHex]
+        case "save":
+            let name = (arguments["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { throw ProposalError.invalid("请提供要保存的风格名称。") }
+            let style = DesignStyle(
+                name: name,
+                accentHex: (arguments["accentHex"] as? String) ?? document.designStyle?.accentHex ?? "#F59E0B",
+                captionStyle: document.effectiveCaptionStyle,
+                defaultFilter: document.clips.first(where: { $0.track > 0 })?.colorFilter ?? .none,
+                titleKind: document.designStyle?.titleKind ?? .lowerThird
+            )
+            try DesignStyleStore.saveCustomStyle(style)
+            document.designStyle = style
+            return ["saved": style.name, "id": style.id.uuidString]
+        default:
+            throw ProposalError.invalid("不支持的 action：\(action)")
+        }
+    }
+
+    static func mutateMotionGraphics(arguments: [String: Any], document: inout ProjectDocument) throws -> [String: Any] {
+        let action = (arguments["action"] as? String ?? "list").lowercased()
+        switch action {
+        case "list":
+            let list = document.overlays ?? []
+            return [
+                "count": list.count,
+                "overlays": list.map { [
+                    "id": $0.id.uuidString,
+                    "kind": $0.kind.rawValue,
+                    "start": $0.start,
+                    "end": $0.end,
+                    "title": $0.title,
+                    "subtitle": $0.subtitle ?? ""
+                ] }
+            ]
+        case "add":
+            guard let title = (arguments["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty,
+                  let start = arguments["start"] as? Double, let end = arguments["end"] as? Double else {
+                throw ProposalError.invalid("添加动效字卡需要 title、start 和 end。")
+            }
+            let kind = MotionGraphicOverlay.Kind(rawValue: arguments["kind"] as? String ?? "lower_third") ?? .lowerThird
+            let pos = CaptionStyle.VerticalPosition(rawValue: arguments["position"] as? String ?? "bottom") ?? .bottom
+            let item = MotionGraphicOverlay(
+                kind: kind,
+                start: start,
+                end: end,
+                title: title,
+                subtitle: arguments["subtitle"] as? String,
+                accentHex: (arguments["accentHex"] as? String) ?? document.designStyle?.accentHex ?? "#F59E0B",
+                position: pos
+            )
+            guard item.isValid else { throw ProposalError.invalid("动效字卡时间范围或文案无效。") }
+            var list = document.overlays ?? []
+            list.append(item)
+            list.sort { $0.start < $1.start }
+            document.overlays = list
+            return ["added": item.id.uuidString, "count": list.count]
+        case "remove":
+            guard let raw = arguments["overlayID"] as? String, let id = UUID(uuidString: raw) else {
+                throw ProposalError.invalid("请提供有效的 overlayID。")
+            }
+            var list = document.overlays ?? []
+            list.removeAll { $0.id == id }
+            document.overlays = list.isEmpty ? nil : list
+            return ["removed": raw, "count": list.count]
+        case "clear":
+            document.overlays = nil
+            return ["cleared": true]
+        default:
+            throw ProposalError.invalid("不支持的 action：\(action)")
+        }
+    }
+
+    static func isolateVoiceAndApply(arguments: [String: Any], document: inout ProjectDocument) async throws -> [String: Any] {
+        guard let rawID = arguments["clipID"] as? String, let clipID = UUID(uuidString: rawID),
+              let idx = document.clips.firstIndex(where: { $0.id == clipID }) else {
+            throw ProposalError.invalid("未找到指定 clipID 的时间线片段。")
+        }
+        let enabled = arguments["enabled"] as? Bool ?? true
+        let strength = min(1.0, max(0.1, arguments["strength"] as? Double ?? 0.8))
+        let target = document.clips[idx]
+        var fx = target.audioEffects ?? AudioEffectSettings()
+        fx.voiceIsolation = enabled
+        fx.voiceIsolationStrength = strength
+        if !fx.isActive {
+            document.clips[idx].audioEffects = nil
+            document.clips[idx].processedAudioURL = nil
+            return [
+                "clipID": target.id.uuidString,
+                "clipName": target.name,
+                "voiceIsolation": false,
+                "message": "已关闭人声隔离并恢复原始音频。"
+            ]
+        }
+        let renderedURL = try await MediaAnalysis.renderAudioEffects(for: target, settings: fx)
+        document.clips[idx].audioEffects = fx
+        document.clips[idx].processedAudioURL = renderedURL
+        return [
+            "clipID": target.id.uuidString,
+            "clipName": target.name,
+            "voiceIsolation": true,
+            "strength": strength,
+            "processedAudioPath": renderedURL.path
+        ]
+    }
+
     static func transcribeAndApply(arguments: [String: Any], document: inout ProjectDocument) async throws -> [String: Any] {
         let positioned = Timeline.positioned(document.clips)
         guard !positioned.isEmpty else {
@@ -1006,12 +1459,46 @@ final class LiveMCPServer {
             }
             return [.text(try MCPToolCatalog.encodeJSON(result))]
 
-        case "read_transcript", "find_transcript", "detect_silences", "detect_scene_cuts", "inspect_frames":
+        case "read_transcript", "find_transcript", "detect_silences", "detect_scene_cuts", "detect_beats", "analyze_multicam_sync", "clean_script", "validate_project", "search_fonts", "inspect_frames":
             return try await MCPToolCatalog.executeReadAnalysis(name: tool, arguments: arguments, document: doc, includeImageBlock: true)
 
         case "transcribe_clip":
             var updated = doc
             let result = try await MCPToolCatalog.transcribeAndApply(arguments: arguments, document: &updated)
+            try commitMediaResult(updated, basedOn: doc, sessionID: session.id)
+            return [.text(try MCPToolCatalog.encodeJSON(result))]
+
+        case "isolate_voice":
+            var updated = doc
+            let result = try await MCPToolCatalog.isolateVoiceAndApply(arguments: arguments, document: &updated)
+            try commitMediaResult(updated, basedOn: doc, sessionID: session.id)
+            return [.text(try MCPToolCatalog.encodeJSON(result))]
+
+        case "manage_design_style":
+            var updated = doc
+            let result = try MCPToolCatalog.mutateDesignStyle(arguments: arguments, document: &updated)
+            if arguments["action"] as? String == "apply" {
+                try commitMediaResult(updated, basedOn: doc, sessionID: session.id)
+            }
+            return [.text(try MCPToolCatalog.encodeJSON(result))]
+
+        case "manage_motion_graphics":
+            var updated = doc
+            let result = try MCPToolCatalog.mutateMotionGraphics(arguments: arguments, document: &updated)
+            if arguments["action"] as? String != "list" {
+                try commitMediaResult(updated, basedOn: doc, sessionID: session.id)
+            }
+            return [.text(try MCPToolCatalog.encodeJSON(result))]
+
+        case "render_html_effect":
+            var updated = doc
+            let result = try await MCPToolCatalog.renderHTMLEffectAndPlace(arguments: arguments, document: &updated)
+            try commitMediaResult(updated, basedOn: doc, sessionID: session.id)
+            return [.text(try MCPToolCatalog.encodeJSON(result))]
+
+        case "auto_reframe":
+            var updated = doc
+            let result = try await MCPToolCatalog.autoReframeAndApply(arguments: arguments, document: &updated)
             try commitMediaResult(updated, basedOn: doc, sessionID: session.id)
             return [.text(try MCPToolCatalog.encodeJSON(result))]
 

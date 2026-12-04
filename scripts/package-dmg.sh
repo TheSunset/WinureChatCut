@@ -22,8 +22,8 @@ fi
 
 for executable in MacOS/WinureChatCut Helpers/whisper-cli Helpers/winurechatcut-mcp Helpers/winurechatcut-codex-supervisor; do
     architectures="$(xcrun lipo -archs "$app/Contents/$executable")"
-    if [[ " $architectures " != *" arm64 "* || " $architectures " != *" x86_64 "* ]]; then
-        echo "error: $executable 需要同时包含 arm64 和 x86_64。" >&2
+    if [[ "$architectures" != arm64 ]]; then
+        echo "error: $executable 必须仅包含 arm64，实际为 $architectures。" >&2
         exit 1
     fi
 done
@@ -41,7 +41,7 @@ mkdir "$payload"
 /usr/bin/ditto "$app" "$payload/WinureChatCut.app"
 ln -s /Applications "$payload/Applications"
 
-filename="WinureChatCut-$version.dmg"
+filename="WinureChatCut-$version-arm64.dmg"
 /usr/bin/hdiutil create -quiet -volname WinureChatCut -srcfolder "$payload" -fs HFS+ -format UDZO "$work/$filename"
 /usr/bin/hdiutil verify -quiet "$work/$filename"
 if [[ -d "$root/dist/$filename" || -L "$root/dist/$filename" ]]; then

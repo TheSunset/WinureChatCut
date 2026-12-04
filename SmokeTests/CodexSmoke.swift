@@ -166,8 +166,10 @@ enum CodexSmoke {
     @MainActor
     private static func verifySkill(executable: URL, root: URL, supervisor: URL) async throws {
         let skills = AgentSkills(directory: URL(fileURLWithPath: "Resources/Skills", isDirectory: true))
-        precondition(skills.entries.count == 5 && skills.select("", for: "去掉口癖")?.id == "talking-head")
+        precondition(skills.entries.count == 15 && skills.select("", for: "去掉口癖")?.id == "talking-head")
         precondition(skills.select("", for: "改成9:16竖屏")?.id == "vertical-reframe")
+        precondition(skills.select("", for: "用 HTML 做一个透明动效")?.id == "create-motion-graphics")
+        precondition(skills.select("", for: "多机位同步对齐")?.id == "multicam-sync")
         precondition((try? skills.read("talking-head", reference: "../manifest.json")) == nil)
         let home = root.appendingPathComponent("skill-smoke")
         let connection = CodexConnection {
@@ -406,7 +408,7 @@ enum CodexSmoke {
                 case "thread/start":
                     threadStarts += 1
                     guard params["sandbox"] as? String == "read-only", params["model"] as? String == "selected-model",
-                          (params["dynamicTools"] as? [Object])?.count == 9 else { return }
+                          (params["dynamicTools"] as? [Object])?.count == 14 else { return }
                     send(["id": id, "result": ["thread": ["id": "sandbox-thread-\(threadStarts)"]]])
                 case "turn/start":
                     guard let thread = params["threadId"] as? String else { return }

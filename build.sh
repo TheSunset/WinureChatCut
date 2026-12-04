@@ -26,11 +26,20 @@ executable="$app/Contents/MacOS/WinureChatCut"
 helper="$app/Contents/Helpers/winurechatcut-mcp"
 supervisor="$app/Contents/Helpers/winurechatcut-codex-supervisor"
 
-xcrun lipo "$executable" -verify_arch arm64 x86_64
-xcrun lipo "$helper" -verify_arch arm64 x86_64
-xcrun lipo "$supervisor" -verify_arch arm64 x86_64
+verify_arm64() {
+    local archs
+    archs="$(xcrun lipo -archs "$1")"
+    if [[ "$archs" != arm64 ]]; then
+        printf '需要仅包含 arm64: %s (%s)\n' "$1" "$archs" >&2
+        return 1
+    fi
+}
+
+verify_arm64 "$executable"
+verify_arm64 "$helper"
+verify_arm64 "$supervisor"
 if [[ -x "$app/Contents/Helpers/whisper-cli" ]]; then
-    xcrun lipo "$app/Contents/Helpers/whisper-cli" -verify_arch arm64 x86_64
+    verify_arm64 "$app/Contents/Helpers/whisper-cli"
 fi
 
 # Ensure ad-hoc deep signature is valid after helper bundling

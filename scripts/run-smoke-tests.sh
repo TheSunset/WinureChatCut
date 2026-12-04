@@ -15,11 +15,13 @@ xcrun swiftc -module-cache-path "$stage/modules" \
 "$stage/timeline"
 
 echo "==> 2. Media compositor, captions & export smoke test"
-ffmpeg -loglevel error -y -f lavfi -i color=red:s=320x240:r=30:d=2 -f lavfi -i sine=duration=2 \
-    -c:v libx264 -c:a aac -shortest "$stage/red.mp4"
-ffmpeg -loglevel error -y -f lavfi -i color=blue:s=240x320:r=30:d=2 \
-    -c:v libx264 "$stage/blue.mp4"
-ffmpeg -loglevel error -y -i "$stage/blue.mp4" -frames:v 1 "$stage/still.png"
+ffmpeg_bin="${FFMPEG:-ffmpeg}"
+h264_encoder="${H264_ENCODER:-libx264}"
+"$ffmpeg_bin" -loglevel error -y -f lavfi -i color=red:s=320x240:r=30:d=2 -f lavfi -i sine=duration=2 \
+    -c:v "$h264_encoder" -c:a aac -shortest "$stage/red.mp4"
+"$ffmpeg_bin" -loglevel error -y -f lavfi -i color=blue:s=240x320:r=30:d=2 \
+    -c:v "$h264_encoder" "$stage/blue.mp4"
+"$ffmpeg_bin" -loglevel error -y -i "$stage/blue.mp4" -frames:v 1 "$stage/still.png"
 xcrun swiftc -module-cache-path "$stage/modules" \
     Sources/Core/Timeline.swift Sources/Core/ProjectMedia.swift Sources/Core/StoragePaths.swift \
     Sources/Core/ProjectDocument.swift Sources/Core/TimelineEditing.swift Sources/Core/EditProposal.swift \

@@ -365,7 +365,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
-			shellScript = "set -euo pipefail\nHELPERS_DIR=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Contents/Helpers\"\nRESOURCES_DIR=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Contents/Resources\"\nmkdir -p \"${HELPERS_DIR}\" \"${RESOURCES_DIR}\"\nSIGN_ID=\"${EXPANDED_CODE_SIGN_IDENTITY:--}\"\nSIGN_FLAGS=(--force --sign \"${SIGN_ID}\")\nif [[ \"${ENABLE_HARDENED_RUNTIME:-NO}\" == \"YES\" && \"${SIGN_ID}\" != \"-\" ]]; then\n  SIGN_FLAGS+=(--options runtime)\nfi\nif [[ -x \"${SRCROOT}/Vendor/whisper/whisper-cli\" ]]; then\n  if [[ ! -f \"${HELPERS_DIR}/whisper-cli\" || \"${SRCROOT}/Vendor/whisper/whisper-cli\" -nt \"${HELPERS_DIR}/whisper-cli\" ]]; then\n    cp -f \"${SRCROOT}/Vendor/whisper/whisper-cli\" \"${HELPERS_DIR}/whisper-cli\"\n    chmod +x \"${HELPERS_DIR}/whisper-cli\"\n    codesign \"${SIGN_FLAGS[@]}\" \"${HELPERS_DIR}/whisper-cli\"\n  fi\nfi\nln -sf winurechatcut-mcp \"${HELPERS_DIR}/openchatcut-mcp\"\n";
+			shellScript = "set -euo pipefail\nHELPERS_DIR=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Contents/Helpers\"\nmkdir -p \"${HELPERS_DIR}\"\nSIGN_ID=\"${EXPANDED_CODE_SIGN_IDENTITY:--}\"\nSIGN_FLAGS=(--force --sign \"${SIGN_ID}\")\nif [[ \"${ENABLE_HARDENED_RUNTIME:-NO}\" == \"YES\" && \"${SIGN_ID}\" != \"-\" ]]; then\n  SIGN_FLAGS+=(--options runtime)\nfi\nWHISPER_SOURCE=\"${SRCROOT}/Vendor/whisper/whisper-cli\"\nWHISPER_TARGET=\"${HELPERS_DIR}/whisper-cli\"\nif [[ -x \"${WHISPER_SOURCE}\" ]]; then\n  if [[ \"$(xcrun lipo -archs \"${WHISPER_SOURCE}\")\" == arm64 ]]; then\n    cp -f \"${WHISPER_SOURCE}\" \"${WHISPER_TARGET}\"\n  else\n    xcrun lipo \"${WHISPER_SOURCE}\" -thin arm64 -output \"${WHISPER_TARGET}\"\n  fi\n  chmod +x \"${WHISPER_TARGET}\"\n  codesign \"${SIGN_FLAGS[@]}\" \"${WHISPER_TARGET}\"\nfi\nln -sf winurechatcut-mcp \"${HELPERS_DIR}/openchatcut-mcp\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -448,6 +448,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
@@ -459,7 +460,7 @@
 				GCC_OPTIMIZATION_LEVEL = 0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
-				ONLY_ACTIVE_ARCH = YES;
+				ONLY_ACTIVE_ARCH = NO;
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -471,7 +472,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
-				ARCHS = "$(ARCHS_STANDARD)";
+				ARCHS = arm64;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;

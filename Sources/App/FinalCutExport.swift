@@ -88,4 +88,36 @@ enum FinalCutExport {
             .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\"", with: "&quot;")
     }
+
+    /// Exports a standard CMX 3600 Edit Decision List (`.edl`) for DaVinci Resolve / Premiere Pro / Avid.
+    static func renderEDL(_ clips: [Clip], title: String = "WINURECHATCUT", fps: Int = 30) -> String {
+        let safeFPS = max(1, fps)
+        let placed = Timeline.positioned(clips).sorted { ($0.position ?? 0) < ($1.position ?? 0) }
+        func tc(_ seconds: Double) -> String {
+            let totalFrames = max(0, Int((seconds * Double(safeFPS)).rounded()))
+            let ff = totalFrames % safeFPS
+            let totalSec = totalFrames / safeFPS
+            let ss = totalSec % 60
+            let mm = (totalSec / 60) % 60
+            let hh = (totalSec / 3600) % 24
+            return String(format: "%02d:%02d:%02d:%02d", hh, mm, ss, ff)
+        }
+        var lines = [
+            "TITLE: \(title.uppercased())",
+            "FCM: NON-DROP FRAME",
+            ""
+        ]
+        for (idx, clip) in placed.enumerated() {
+            let eventNum = String(format: "%03d", idx + 1)
+            let channel = (clip.audioOnly == true || clip.track < 0) ? "A   " : (clip.hasAudio == true ? "B   " : "V   ")
+            let srcIn = tc(clip.start)
+            let srcOut = tc(clip.end)
+            let recIn = tc(clip.position ?? 0)
+            let recOut = tc((clip.position ?? 0) + clip.length)
+            lines.append("\(eventNum)  AX       \(channel)  C        \(srcIn) \(srcOut) \(recIn) \(recOut)")
+            lines.append("* FROM CLIP NAME: \(clip.name)")
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
 }

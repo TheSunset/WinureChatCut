@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import AVKit
+import ScreenCaptureKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -102,6 +103,7 @@ struct Editor: View {
         var canvas: CanvasSettings
         var captions: [Caption]
         var captionStyle: CaptionStyle
+        var overlays: [MotionGraphicOverlay]
         var autoDuckBGM: Bool
     }
 
@@ -118,6 +120,11 @@ struct Editor: View {
     @State private var playbackRate = 1.0
     @State private var rippleAllTracks = false
     @State private var showSafeArea = false
+    @State private var showScopes = false
+    @State private var scopeData: VideoScopeData?
+    @State private var scopeTask: Task<Void, Never>?
+    @State private var multicamReport: MediaAnalysis.MulticamSyncReport?
+    @State private var multicamMuteNonRef = true
     @State private var selectedClips: Set<Clip.ID> = []
     @State private var selectedCaptionID: Caption.ID?
     @State private var showPreviewCaptions = true
@@ -125,6 +132,14 @@ struct Editor: View {
     @State private var readyPreview: PreviewInput?
     @State private var busy = false
     @State private var busyMessage = ""
+    @State private var exportTask: Task<Void, Never>?
+    @State private var linkImportTask: Task<Void, Never>?
+    @State private var showLinkImport = false
+    @State private var showDesignStyles = false
+    @State private var showMotionGraphics = false
+    @State private var showHTMLStudio = false
+    @State private var showBYOKStudio = false
+    @StateObject private var screenRecorder = ScreenRecorderController()
     @State private var error: String?
     @State private var captionEditor = false
     @State private var exportSheet = false
@@ -181,6 +196,7 @@ struct Editor: View {
             canvas: document.effectiveCanvas,
             captions: showPreviewCaptions ? (document.captions ?? []) : [],
             captionStyle: document.effectiveCaptionStyle,
+            overlays: document.overlays ?? [],
             autoDuckBGM: document.autoDuckBGM == true
         )
     }
@@ -215,6 +231,14 @@ struct Editor: View {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(busyMessage.isEmpty ? "正在处理媒体…" : busyMessage).font(.caption)
+                    if let exportTask {
+                        Button("取消导出") { exportTask.cancel() }
+                            .controlSize(.small)
+                    }
+                    if let linkImportTask {
+                        Button("取消下载") { linkImportTask.cancel() }
+                            .controlSize(.small)
+                    }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(StudioPalette.elevated, in: Capsule())
@@ -223,6 +247,8 @@ struct Editor: View {
         }
         .onAppear { registerLiveMCPSession() }
         .onDisappear {
+            exportTask?.cancel()
+            linkImportTask?.cancel()
             LiveMCPServer.shared.unregister(liveSessionID)
             antigravity.shutdown()
             _ = voiceover.stop()
@@ -263,26 +289,134 @@ struct Editor: View {
                 canvas: document.effectiveCanvas,
                 clipCount: document.clips.count,
                 captionCount: document.captions?.count ?? 0,
-                duration: timeline?.composition.duration.seconds ?? 0,
+                timelineDuration: timeline?.composition.duration ?? .zero,
+                selectedRange: positionedSelection.flatMap { clip in
+                    guard let start = clip.position, clip.length > 0 else { return nil }
+                    return start..<(start + clip.length)
+                },
                 canExportVideo: timeline?.picture.instructions.isEmpty == false && readyPreview == previewInput,
                 canExportAudio: timeline?.sound.inputParameters.isEmpty == false && readyPreview == previewInput,
-                exportVideo: { burnCaptions in
+                exportVideo: { format, exportUHD, burnCaptions, range in
                     exportSheet = false
-                    chooseExport(audioOnly: false, burnCaptions: burnCaptions)
+                    chooseExport(audioOnly: false, burnCaptions: burnCaptions, range: range,
+                                 format: format, exportUHD: exportUHD)
                 },
-                exportAudio: {
+                exportAudio: { range in
                     exportSheet = false
-                    chooseExport(audioOnly: true, burnCaptions: false)
+                    chooseExport(audioOnly: true, burnCaptions: false, range: range)
                 },
                 exportSRT: {
                     exportSheet = false
                     exportSRT()
                 },
+                exportASS: {
+                    exportSheet = false
+                    exportASS()
+                },
                 exportFCPXML: {
                     exportSheet = false
                     exportFinalCut()
+                },
+                exportEDL: {
+                    exportSheet = false
+                    exportEDL()
                 }
             )
+        }
+        .sheet(isPresented: $showLinkImport) {
+            LinkedMediaImportSheet { url, append in answerLinkedImport(url, append: append) }
+        }
+        .sheet(isPresented: $showDesignStyles) {
+            DesignStylesSheet(
+                activeStyle: document.designStyle,
+                currentCaptionStyle: document.effectiveCaptionStyle,
+                currentFilter: document.clips.first(where: { $0.track > 0 })?.colorFilter ?? .none,
+                applyStyle: { style in
+                    change { doc in
+                        doc.designStyle = style
+                        doc.captionStyle = style.captionStyle
+                        if style.defaultFilter != .none {
+                            for i in doc.clips.indices where doc.clips[i].track > 0 {
+                                doc.clips[i].colorFilter = style.defaultFilter
+                            }
+                        }
+                    }
+                    showDesignStyles = false
+                }
+            )
+        }
+        .sheet(isPresented: $showMotionGraphics) {
+            MotionGraphicsSheet(
+                overlays: document.overlays ?? [],
+                playhead: playheadTime,
+                defaultAccentHex: document.designStyle?.accentHex ?? "#F59E0B",
+                save: { updated in
+                    change { $0.overlays = updated.isEmpty ? nil : updated }
+                    showMotionGraphics = false
+                }
+            )
+        }
+        .sheet(isPresented: $showHTMLStudio) {
+            HTMLMotionSheet(
+                canvas: document.effectiveCanvas,
+                playhead: playheadTime
+            ) { bakedClip, targetLane, startPosition in
+                showHTMLStudio = false
+                var placed = bakedClip
+                placed.lane = targetLane
+                placed.position = max(0, startPosition)
+                change { doc in
+                    var pool = doc.media ?? []
+                    pool.append(bakedClip)
+                    doc.media = pool
+                    doc.clips.append(placed)
+                    var lanesSet = doc.timelineLanes ?? []
+                    lanesSet.insert(targetLane)
+                    doc.timelineLanes = lanesSet
+                }
+                selection = placed.id
+                workspaceTab = "media"
+                notices = "HTML 动效「\(placed.name)」已烘焙为透明 ProRes 4444 片段并上轨至 V\(targetLane)。"
+            }
+        }
+        .sheet(isPresented: $showBYOKStudio) {
+            BYOKGenerationSheet { generatedURL, isImage, appendToTimeline in
+                showBYOKStudio = false
+                importGeneratedMedia(generatedURL, isImage: isImage, appendToTimeline: appendToTimeline)
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { multicamReport != nil },
+            set: { if !$0 { multicamReport = nil } }
+        )) {
+            if let report = multicamReport {
+                MulticamSyncSheet(
+                    report: report,
+                    muteNonReferenceVideoAudio: $multicamMuteNonRef,
+                    apply: {
+                        let applied = MediaAnalysis.applyMulticamSync(
+                            to: document.clips, report: report, muteNonReferenceVideoAudio: multicamMuteNonRef
+                        )
+                        change { doc in
+                            doc.clips = applied
+                            var lanesSet = doc.timelineLanes ?? []
+                            for a in report.alignments { lanesSet.insert(a.suggestedLane) }
+                            doc.timelineLanes = lanesSet
+                        }
+                        multicamReport = nil
+                    },
+                    cancel: { multicamReport = nil }
+                )
+            }
+        }
+        .onChange(of: showScopes) { _, enabled in
+            if enabled { refreshVideoScopes() } else { scopeTask?.cancel(); scopeData = nil }
+        }
+        .onChange(of: readyPreview) { _, _ in
+            if showScopes { refreshVideoScopes() }
+        }
+        .onChange(of: playheadTime) { _, _ in
+            if showScopes { refreshVideoScopes() }
         }
         .alert("重命名当前时间线", isPresented: $renamingSequence) {
             TextField("时间线名称", text: $sequenceNameDraft)
@@ -310,6 +444,9 @@ struct Editor: View {
             clip: positionedSelection,
             caption: selectedCaption,
             captionStyle: document.effectiveCaptionStyle,
+            scopeData: scopeData,
+            showScopes: showScopes,
+            toggleScopes: { showScopes.toggle() },
             selectionCount: selectedClips.count,
             lanes: lanes.sorted(by: >),
             locked: selectedTrackIsLocked,
@@ -786,9 +923,26 @@ struct Editor: View {
             Menu("导入", systemImage: "square.and.arrow.down") {
                 Button("导入视频、音频或图片…") { chooseMedia(addToTimeline: false) }
                 Button("导入并直接上轨…") { chooseMedia(addToTimeline: true) }
+                Button("从媒体链接导入…") { showLinkImport = true }
+                Divider()
+                Button(screenRecorder.isRecording ? "停止屏幕录制" : "录制屏幕演示（ScreenCaptureKit）") {
+                    toggleScreenRecording()
+                }
+                Button("AI 媒体与离线配音生成（BYOK / 本机）…") { showBYOKStudio = true }
                 Divider()
                 Button("导入 SRT 字幕…") { importSRT() }
-                Button("导入原版 OpenChatCut 工程…") { importLegacy() }
+                Button("导入 ChatCut / OpenChatCut 工程…") { importLegacy() }
+            }
+
+            if screenRecorder.isRecording {
+                Button {
+                    toggleScreenRecording()
+                } label: {
+                    Label(String(format: "停止录屏 %02d:%02d", Int(screenRecorder.elapsed) / 60, Int(screenRecorder.elapsed) % 60),
+                          systemImage: "stop.circle.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
             }
 
             Menu {
@@ -805,8 +959,33 @@ struct Editor: View {
             Menu("AI 辅助分析", systemImage: "wand.and.stars") {
                 Button("智能剪除选中片段静音停顿") { removeSilences() }
                     .disabled(selectedIndex == nil || selectedTrackIsLocked)
+                Button("口播智能去口癖（嗯/啊/那个…）") { cleanFillerWords() }
+                    .disabled(selectedIndex == nil || selectedTrackIsLocked || busy)
+                Button("AI 人脸追踪自动构图（竖屏居中）") { runFaceTrackingReframe() }
+                    .disabled(selectedIndex == nil || selectedTrackIsLocked || busy)
+                Button("音频响度标准化（-14 LUFS）") { runLoudnessNormalization() }
+                    .disabled(selectedIndex == nil || selectedTrackIsLocked || busy)
+                Divider()
                 Button("检测选中视频硬切点并打标记") { detectCutsAndMark() }
                     .disabled(selectedIndex == nil)
+                Button("检测音乐节拍并自动打点") { detectBeatsAndMark() }
+                    .disabled(selectedIndex == nil || busy)
+                Button("一键人声隔离 / 降噪去混响") { toggleVoiceIsolation() }
+                    .disabled(selectedIndex == nil || selectedTrackIsLocked || busy)
+                Button("多机位音频自动同步…") { runMulticamSync() }
+                    .disabled(multicamCandidates.count < 2 || busy)
+                Divider()
+                Button("在播放头插入定格帧（2 秒）") { insertFreezeFrame() }
+                    .disabled(timeline == nil || busy)
+                Button("导出当前画面为高清 PNG…") { exportCurrentFramePNG() }
+                    .disabled(timeline == nil || busy)
+                Divider()
+                Button("品牌设计风格预设（Design Styles）…") { showDesignStyles = true }
+                Button("动效字卡与花字叠层（Motion Graphics）…") { showMotionGraphics = true }
+                Button("HTML / Canvas 透明动效视频轨…") { showHTMLStudio = true }
+                Divider()
+                Button("工程体检与缺失素材诊断") { runProjectValidation() }
+                Button("保存当前工程配置为本地模板…") { saveProjectAsTemplate() }
                 Divider()
                 Button("平滑全轨音频切口（消除咔哒声）") {
                     change { $0.clips = TimelineEditing.smoothAudio($0.clips) }
@@ -845,6 +1024,7 @@ struct Editor: View {
                 canvas: input.canvas,
                 captions: input.captions,
                 captionStyle: input.captionStyle,
+                overlays: input.overlays,
                 autoDuckBGM: input.autoDuckBGM
             )
             try Task.checkCancellation()
@@ -1098,7 +1278,8 @@ struct Editor: View {
         addSources([clip])
     }
 
-    private func addSources(_ clips: [Clip], toTimeline: Bool = false) {
+    @discardableResult
+    private func addSources(_ clips: [Clip], toTimeline: Bool = false) -> Bool {
         let items = sources + clips
         let canAppend = toTimeline && clips.allSatisfy { trackStates[$0.track]?.locked != true }
         let isPortrait = document.effectiveCanvas.isPortrait
@@ -1129,16 +1310,18 @@ struct Editor: View {
                 }
             }
         }
-        if change({ project in
+        let committed = change { project in
             project.media = items
             if let activeBin, let index = project.mediaBins?.firstIndex(where: { $0.id == activeBin }) {
                 project.mediaBins?[index].items.formUnion(clips.map(\.id))
             }
             project.clips.append(contentsOf: inserted)
-        }), canAppend {
+        }
+        if committed && canAppend {
             selectedClips = Set(inserted.map(\.id))
         }
-        if toTimeline && !canAppend { error = "素材已导入。目标轨道已锁定，请解锁后添加到时间线。" }
+        if committed && toTimeline && !canAppend { error = "素材已导入。目标轨道已锁定，请解锁后添加到时间线。" }
+        return committed
     }
 
     private func detachAudio(_ clip: Clip) {
@@ -1396,8 +1579,88 @@ struct Editor: View {
                 guard placed[i].isValid else { return }
             }
         }
-        placed[index] = edit
+        var updatedEdit = edit
+        let audioEffectsChanged = updatedEdit.audioEffects != before.audioEffects
+        if audioEffectsChanged && updatedEdit.audioEffects?.isActive != true {
+            updatedEdit.processedAudioURL = nil
+        }
+        placed[index] = updatedEdit
         change { $0.clips = placed }
+
+        if audioEffectsChanged, let fx = updatedEdit.audioEffects, fx.isActive {
+            renderAndAttachAudioFX(for: updatedEdit, settings: fx)
+        }
+    }
+
+    private func renderAndAttachAudioFX(for target: Clip, settings: AudioEffectSettings) {
+        busy = true
+        busyMessage = settings.voiceIsolation ? "正在离线执行 AI 人声隔离与音频效果渲染…" : "正在离线渲染 EQ / 压缩 / 混响音频效果…"
+        Task {
+            defer { busy = false; busyMessage = "" }
+            do {
+                let processedURL = try await Task.detached {
+                    try await MediaAnalysis.renderAudioEffects(for: target, settings: settings)
+                }.value
+                change { doc in
+                    if let idx = doc.clips.firstIndex(where: { $0.id == target.id }) {
+                        doc.clips[idx].audioEffects = settings
+                        doc.clips[idx].processedAudioURL = processedURL
+                    }
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func toggleVoiceIsolation() {
+        guard let index = selectedIndex else { return }
+        let target = Timeline.positioned(document.clips)[index]
+        guard target.hasAudio != false else {
+            error = "选中片段不包含音频轨道。"
+            return
+        }
+        var fx = target.audioEffects ?? AudioEffectSettings()
+        fx.voiceIsolation.toggle()
+        if !fx.isActive {
+            change { doc in
+                if let idx = doc.clips.firstIndex(where: { $0.id == target.id }) {
+                    doc.clips[idx].audioEffects = nil
+                    doc.clips[idx].processedAudioURL = nil
+                }
+            }
+            notices = "已关闭「\(target.name)」的人声隔离降噪，恢复原始音频。"
+        } else {
+            renderAndAttachAudioFX(for: target, settings: fx)
+        }
+    }
+
+    private func detectBeatsAndMark() {
+        guard let index = selectedIndex else { return }
+        let target = Timeline.positioned(document.clips)[index]
+        busy = true
+        busyMessage = "正在分析音频节拍与 BPM…"
+        Task {
+            defer { busy = false; busyMessage = "" }
+            do {
+                let result = try await Task.detached {
+                    try await MediaAnalysis.detectBeats(in: target)
+                }.value
+                guard !result.beats.isEmpty else {
+                    notices = "未在该片段中检测到明显的节拍脉冲。"
+                    return
+                }
+                let created = result.beats.enumerated().map { idx, beat in
+                    TimelineMarker(time: beat.timelineTime, title: "节拍 \(idx + 1)")
+                }.filter(\.isValid)
+                change {
+                    $0.markers = (($0.markers ?? []) + created).sorted { $0.time < $1.time }
+                }
+                notices = String(format: "估算节奏 %.1f BPM，已在时间尺标出 %d 个节拍卡点。", result.bpm, created.count)
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
     }
 
     private func rippleDelete() {
@@ -1557,26 +1820,10 @@ struct Editor: View {
             do {
                 let replacement = if original.originalURL == nil { try await Timeline.inspect(url) }
                                   else { try await StillImage.makeClip(from: url) }
-                let affected = (document.clips + sources).filter { $0.url == original.url }
-                guard affected.allSatisfy({ $0.start >= replacement.start && $0.end <= replacement.end
-                    && ($0.track < 0 || replacement.audioOnly != true) }) else {
-                    throw ProposalError.invalid("替换素材需要覆盖现有片段的源时间范围，并包含对应的媒体类型。")
-                }
-                change { project in
-                    for index in project.clips.indices where project.clips[index].url == original.url {
-                        project.clips[index].url = replacement.url
-                        project.clips[index].originalURL = replacement.originalURL
-                        project.clips[index].duration = replacement.duration
-                    }
-                    if var media = project.media {
-                        for index in media.indices where media[index].url == original.url {
-                            media[index].url = replacement.url
-                            media[index].originalURL = replacement.originalURL
-                            media[index].duration = replacement.duration
-                        }
-                        project.media = media
-                    }
-                }
+                var updated = document
+                try updated.relinkMedia(from: original.url, to: replacement)
+                // A media relink preserves the editing decisions even on locked tracks.
+                if updated != document { undoRelay.apply(updated, to: $document, manager: undoManager) }
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -1639,6 +1886,44 @@ struct Editor: View {
         importMedia(panel.urls, addToTimeline: addToTimeline)
     }
 
+    private func answerLinkedImport(_ url: URL, append: Bool) {
+        guard !busy else { return }
+        let sequence = document.currentSequenceID
+        busy = true
+        busyMessage = "正在下载链接素材…"
+        linkImportTask = Task {
+            defer { busy = false; busyMessage = ""; linkImportTask = nil }
+            do {
+                let directory = try StoragePaths.root().appendingPathComponent("Linked Media", isDirectory: true)
+                let file = try await LinkedMediaDownload.download(from: url, into: directory)
+                var convertedVideo: URL?
+                var committed = false
+                defer {
+                    if !committed {
+                        try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent())
+                        if let convertedVideo { try? FileManager.default.removeItem(at: convertedVideo) }
+                    }
+                }
+                busyMessage = "正在检查媒体并导入…"
+                let clip: Clip
+                if file.type.conforms(to: .image) {
+                    clip = try await StillImage.makeClip(from: file.url)
+                    convertedVideo = clip.url
+                } else {
+                    clip = try await Timeline.inspect(file.url)
+                }
+                try Task.checkCancellation()
+                let place = append && sequence == document.currentSequenceID
+                committed = addSources([clip], toTimeline: place)
+                guard committed else { return }
+                workspaceTab = "media"
+                if append && !place { notices = "时间线已切换，素材已保存到媒体库。" }
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+
     private func importMedia(_ urls: [URL], addToTimeline: Bool) {
         guard !busy, !urls.isEmpty else { return }
         busy = true
@@ -1663,37 +1948,51 @@ struct Editor: View {
         }
     }
 
-    private func chooseExport(audioOnly: Bool = false, burnCaptions: Bool = true) {
-        guard let timeline, let readyPreview, readyPreview == previewInput else { return }
+    private func chooseExport(audioOnly: Bool, burnCaptions: Bool, range: Range<Double>?,
+                              format: VideoDeliveryFormat = .mp4, exportUHD: Bool = false) {
+        guard !busy, let timeline, let readyPreview, readyPreview == previewInput else { return }
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [audioOnly ? .mpeg4Audio : .mpeg4Movie]
-        panel.nameFieldStringValue = "\(document.currentSequenceName).\(audioOnly ? "m4a" : "mp4")"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard !readyPreview.clips.contains(where: { $0.url.resolvingSymlinksInPath() == url.resolvingSymlinksInPath() }) else {
-            error = "请选择与源素材不同的导出路径。"
-            return
-        }
-        let exportCues = burnCaptions ? (document.captions ?? []) : []
-        let exportStyle = document.effectiveCaptionStyle
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                if !audioOnly && !burnCaptions && !readyPreview.captions.isEmpty {
-                    let cleanTimeline = try await Timeline.build(
-                        readyPreview.clips, trackStates: readyPreview.trackStates,
-                        canvas: readyPreview.canvas, captions: [],
-                        captionStyle: exportStyle, autoDuckBGM: readyPreview.autoDuckBGM
-                    )
-                    try await cleanTimeline.export(to: url, captions: [], captionStyle: exportStyle, audioOnly: false)
-                } else {
-                    try await timeline.export(to: url, captions: exportCues, captionStyle: exportStyle, audioOnly: audioOnly)
-                }
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            } catch {
-                self.error = error.localizedDescription
+        let allowedType: UTType = if audioOnly {
+            .mpeg4Audio
+        } else {
+            switch format {
+            case .mp4, .hevc: .mpeg4Movie
+            case .proRes4444, .captionOverlay: .quickTimeMovie
+            case .gif: .gif
             }
         }
+        panel.allowedContentTypes = [allowedType]
+        panel.nameFieldStringValue = "\(document.currentSequenceName)\(!audioOnly && exportUHD && format != .gif ? "-4K" : "").\(audioOnly ? "m4a" : format.fileExtension)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard canWriteExport(to: url) else { return }
+        let exportCues = burnCaptions || format == .captionOverlay ? (document.captions ?? []) : []
+        let exportOverlays = document.overlays ?? []
+        busy = true
+        busyMessage = audioOnly ? "正在导出音频…" : (format == .gif ? "正在渲染 GIF 动图…" : (exportUHD ? "正在导出 4K 视频…" : "正在导出视频…"))
+        exportTask = Task {
+            defer { busy = false; busyMessage = ""; exportTask = nil }
+            do {
+                try await timeline.export(to: url, captions: exportCues, overlays: exportOverlays,
+                                          audioOnly: audioOnly, range: range,
+                                          format: format, exportUHD: exportUHD)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func canWriteExport(to url: URL) -> Bool {
+        let destination = url.resolvingSymlinksInPath().standardizedFileURL
+        let projectMedia = document.clips + (document.media ?? []) + (document.otherSequences ?? []).flatMap(\.clips)
+        let protectedURLs = projectMedia.flatMap { [$0.url, $0.originalURL].compactMap { $0 } }
+        let projectPath = fileURL?.resolvingSymlinksInPath().standardizedFileURL.path
+        guard !protectedURLs.contains(where: { $0.resolvingSymlinksInPath().standardizedFileURL == destination }),
+              projectPath.map({ destination.path != $0 && !destination.path.hasPrefix($0 + "/") }) ?? true else {
+            error = "请选择工程包之外且与源素材不同的导出路径。"
+            return false
+        }
+        return true
     }
 
     private func importSRT() {
@@ -1750,12 +2049,63 @@ struct Editor: View {
         panel.allowedContentTypes = [UTType(filenameExtension: "srt") ?? .text]
         panel.nameFieldStringValue = "\(document.currentSequenceName).srt"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard canWriteExport(to: url) else { return }
         do {
-            guard !document.clips.contains(where: { $0.url.resolvingSymlinksInPath() == url.resolvingSymlinksInPath() }) else {
-                throw CocoaError(.fileWriteFileExists)
-            }
             try Caption.srt(document.captions ?? []).write(to: url, atomically: true, encoding: .utf8)
         } catch { self.error = error.localizedDescription }
+    }
+
+    private func exportASS() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "ass") ?? .text]
+        panel.nameFieldStringValue = "\(document.currentSequenceName).ass"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard canWriteExport(to: url) else { return }
+        do {
+            let content = Caption.ass(document.captions ?? [], style: document.effectiveCaptionStyle, canvas: document.effectiveCanvas)
+            try content.write(to: url, atomically: true, encoding: .utf8)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func toggleScreenRecording() {
+        Task {
+            if screenRecorder.isRecording {
+                busy = true
+                busyMessage = "正在封装录屏文件并导入时间线…"
+                defer { busy = false; busyMessage = "" }
+                do {
+                    if let url = try await screenRecorder.stop() {
+                        let clip = try await Timeline.inspect(url)
+                        _ = addSources([clip], toTimeline: true)
+                        workspaceTab = "media"
+                        notices = "录屏已完成并自动添加到媒体库与当前时间线。"
+                    }
+                } catch {
+                    self.error = error.localizedDescription
+                }
+            } else {
+                do {
+                    try await screenRecorder.start()
+                } catch {
+                    self.error = "无法开始屏幕录制：\(error.localizedDescription)（请在系统设置 → 隐私与安全性 → 录屏与系统录音中允许 WinureChatCut）"
+                }
+            }
+        }
+    }
+
+    private func importGeneratedMedia(_ url: URL, isImage: Bool, appendToTimeline: Bool) {
+        busy = true
+        busyMessage = "正在导入生成素材…"
+        Task {
+            defer { busy = false; busyMessage = "" }
+            do {
+                let clip = isImage ? try await StillImage.makeClip(from: url) : try await Timeline.inspect(url)
+                _ = addSources([clip], toTimeline: appendToTimeline)
+                workspaceTab = "media"
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
     }
 
     private func exportFinalCut() {
@@ -1764,6 +2114,7 @@ struct Editor: View {
         panel.nameFieldStringValue = "\(document.currentSequenceName).fcpxml"
         panel.message = "导出轨道、剪切点、画幅帧率和标记点。"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard canWriteExport(to: url) else { return }
         let snapshot = document.clips
         let exportCanvas = document.effectiveCanvas
         let exportMarkers = document.markers ?? []
@@ -1771,21 +2122,233 @@ struct Editor: View {
         Task {
             defer { busy = false }
             do {
-                guard !snapshot.contains(where: { $0.url.resolvingSymlinksInPath() == url.resolvingSymlinksInPath() }) else {
-                    throw CocoaError(.fileWriteFileExists)
-                }
                 let xml = try await FinalCutExport.render(snapshot, canvas: exportCanvas, markers: exportMarkers)
                 try xml.write(to: url, atomically: true, encoding: .utf8)
             } catch { self.error = error.localizedDescription }
         }
     }
 
+    private func exportEDL() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "edl") ?? .text]
+        panel.nameFieldStringValue = "\(document.currentSequenceName).edl"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard canWriteExport(to: url) else { return }
+        do {
+            let edl = FinalCutExport.renderEDL(document.clips, title: document.currentSequenceName, fps: document.effectiveCanvas.fps)
+            try edl.write(to: url, atomically: true, encoding: .utf8)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func cleanFillerWords() {
+        guard let index = selectedIndex else { return }
+        let target = Timeline.positioned(document.clips)[index]
+        let fillers = MediaAnalysis.detectFillerWords(in: target, transcripts: document.transcripts ?? [])
+        guard !fillers.isEmpty else {
+            notices = "未在「\(target.name)」的转写文本中检测到口癖词（请先点击工具栏「识别字幕」生成时间戳文稿）。"
+            return
+        }
+        let cuts = fillers.map { CutRange(start: $0.timelineStart, end: $0.timelineEnd) }
+        var updatedClips = Timeline.positioned(document.clips)
+        // Ripple remove filler spans from the selected clip and sync captions
+        let sortedCuts = cuts.sorted { $0.start > $1.start }
+        var totalRemoved = 0.0
+        for cut in sortedCuts {
+            let span = cut.end - cut.start
+            guard span > 0.03 else { continue }
+            var nextClips: [Clip] = []
+            for clip in updatedClips {
+                let s = clip.position ?? 0
+                let e = s + clip.length
+                if clip.track == target.track && cut.start > s + 0.02 && cut.end < e - 0.02 {
+                    var left = clip
+                    left.end = clip.start + (cut.start - s) * clip.effectiveSpeed
+                    var right = clip
+                    right.id = UUID()
+                    right.start = clip.start + (cut.end - s) * clip.effectiveSpeed
+                    right.position = cut.start
+                    if left.isValid { nextClips.append(left) }
+                    if right.isValid { nextClips.append(right) }
+                } else if clip.track == target.track && s >= cut.end - 0.01 {
+                    var shifted = clip
+                    shifted.position = max(0, s - span)
+                    nextClips.append(shifted)
+                } else {
+                    nextClips.append(clip)
+                }
+            }
+            updatedClips = nextClips
+            totalRemoved += span
+        }
+        let syncedCaptions = document.captions.map { TimelineEditing.rippleCaptions($0, cutting: cuts) }
+        change { doc in
+            doc.clips = updatedClips
+            doc.captions = syncedCaptions
+        }
+        notices = String(format: "已自动剪除 %d 处口癖词（共精简 %.2f 秒）并同步调整字幕时间轴。", fillers.count, totalRemoved)
+    }
+
+    private func runFaceTrackingReframe() {
+        guard let index = selectedIndex else { return }
+        let target = Timeline.positioned(document.clips)[index]
+        busy = true
+        busyMessage = "正在通过 Apple Vision 追踪人脸并生成平滑居中关键帧…"
+        Task {
+            defer { busy = false; busyMessage = "" }
+            do {
+                let kfs = try await Task.detached {
+                    try await MediaAnalysis.generateFaceTrackingKeyframes(for: target)
+                }.value
+                change { doc in
+                    if let idx = doc.clips.firstIndex(where: { $0.id == target.id }) {
+                        doc.clips[idx].keyframes = kfs
+                    }
+                }
+                notices = "已为「\(target.name)」生成 \(kfs.count) 个 AI 人脸追踪居中关键帧，可在属性检视器查看或微调。"
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func runLoudnessNormalization() {
+        guard let index = selectedIndex else { return }
+        let target = Timeline.positioned(document.clips)[index]
+        busy = true
+        busyMessage = "正在测量音频综合响度并标准化至 -14 LUFS…"
+        Task {
+            defer { busy = false; busyMessage = "" }
+            do {
+                let report = try await Task.detached {
+                    try await MediaAnalysis.normalizeLoudness(for: target, targetDB: -14.0)
+                }.value
+                change { doc in
+                    if let idx = doc.clips.firstIndex(where: { $0.id == target.id }) {
+                        doc.clips[idx].processedAudioURL = report.outputURL
+                    }
+                }
+                notices = String(format: "响度标准化完成：原响度 %.1f dB → 目标 -14.0 dB（已增益 %+.1f dB，含防削波软限幅）。",
+                                 report.integratedDB, report.gainAppliedDB)
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func insertFreezeFrame() {
+        guard let built = timeline else { return }
+        let t = CMTime(seconds: max(0, playheadTime), preferredTimescale: 600)
+        let composition = built.composition
+        let videoComp = built.picture
+        busy = true
+        busyMessage = "正在提取播放头定格帧…"
+        Task {
+            defer { busy = false; busyMessage = "" }
+            do {
+                let generator = AVAssetImageGenerator(asset: composition)
+                generator.videoComposition = videoComp
+                generator.appliesPreferredTrackTransform = true
+                let cgImage = try await generator.image(at: t).image
+                let pngURL = FileManager.default.temporaryDirectory.appendingPathComponent("freeze-\(UUID().uuidString.prefix(8)).png")
+                guard let dest = CGImageDestinationCreateWithURL(pngURL as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+                    throw EditError.cannotExport
+                }
+                CGImageDestinationAddImage(dest, cgImage, nil)
+                guard CGImageDestinationFinalize(dest) else { throw EditError.cannotExport }
+                var stillClip = try await StillImage.makeClip(from: pngURL, seconds: 2)
+                stillClip.title = String(format: "定格帧 %.2fs", playheadTime)
+                stillClip.lane = 2
+                stillClip.position = max(0, playheadTime)
+                change { doc in
+                    var pool = doc.media ?? []
+                    pool.append(stillClip)
+                    doc.media = pool
+                    doc.clips.append(stillClip)
+                    var lanesSet = doc.timelineLanes ?? []
+                    lanesSet.insert(2)
+                    doc.timelineLanes = lanesSet
+                }
+                selection = stillClip.id
+                notices = "已在播放头位置（V2 轨）插入 2 秒定格帧片段。"
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func exportCurrentFramePNG() {
+        guard let built = timeline else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = String(format: "%@-%.2fs.png", document.currentSequenceName, max(0, playheadTime))
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let t = CMTime(seconds: max(0, playheadTime), preferredTimescale: 600)
+        let composition = built.composition
+        let videoComp = built.picture
+        busy = true
+        busyMessage = "正在导出当前高清静帧 PNG…"
+        Task {
+            defer { busy = false; busyMessage = "" }
+            do {
+                let generator = AVAssetImageGenerator(asset: composition)
+                generator.videoComposition = videoComp
+                generator.appliesPreferredTrackTransform = true
+                let cgImage = try await generator.image(at: t).image
+                guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+                    throw EditError.cannotExport
+                }
+                CGImageDestinationAddImage(dest, cgImage, nil)
+                guard CGImageDestinationFinalize(dest) else { throw EditError.cannotExport }
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func runProjectValidation() {
+        let issues = MediaAnalysis.validateProject(document)
+        if issues.isEmpty {
+            notices = "工程体检通过！所有素材、LUT、离线音效缓存与轨道均完整健康。"
+        } else {
+            let lines = issues.prefix(12).map { item -> String in
+                let tag = item.severity == "error" ? "❌" : "⚠️"
+                return "\(tag) \(item.message)"
+            }
+            notices = "工程体检发现 \(issues.count) 项需要注意：\n" + lines.joined(separator: "\n")
+        }
+    }
+
+    private func saveProjectAsTemplate() {
+        do {
+            let dir = try StoragePaths.root().appendingPathComponent("Templates", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let safeName = document.currentSequenceName.replacingOccurrences(of: "/", with: "-")
+            let dest = dir.appendingPathComponent("\(safeName)-模板.winurecut")
+            var tpl = ProjectDocument()
+            tpl.canvas = document.canvas
+            tpl.captionStyle = document.captionStyle
+            tpl.designStyle = document.designStyle
+            tpl.overlays = document.overlays
+            tpl.trackNames = document.trackNames
+            tpl.autoDuckBGM = document.autoDuckBGM
+            try tpl.package().write(to: dest, options: .atomic, originalContentsURL: nil)
+            notices = "已将当前画幅、Design Style、字幕样式与动效字卡保存为本地工程模板：\n\(dest.lastPathComponent)\n可在首页「导入工程…」随时复用。"
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     private func importLegacy() {
         let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.treatsFilePackagesAsDirectories = false
+        let chatcutType = UTType(filenameExtension: "chatcutproject") ?? .folder
+        panel.allowedContentTypes = [chatcutType, .json, UTType(filenameExtension: "ccproj") ?? .data]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let confirm = NSAlert()
-        confirm.messageText = "将原版工程的活动时间线添加到当前工程？"
-        confirm.informativeText = "将导入工程包内可读的音视频。完成后可查看跳过的内容。"
+        confirm.messageText = "将原版 ChatCut 工程的活动时间线添加到当前工程？"
+        confirm.informativeText = "支持 ChatCut 0.11 (.chatcutproject) 及旧版 OpenChatCut (.ccproj/.json)，完成后可查看导入报告。"
         confirm.addButton(withTitle: "导入")
         confirm.addButton(withTitle: "取消")
         guard confirm.runModal() == .alertFirstButtonReturn else { return }
@@ -1793,13 +2356,161 @@ struct Editor: View {
         Task {
             defer { busy = false }
             do {
-                let legacy = try await Task.detached { try LegacyEdit.load(url) }.value
                 let end = Timeline.positioned(document.clips).map { ($0.position ?? 0) + $0.length }.max() ?? 0
-                let imported = await convertLegacyProject(legacy, shift: end)
-                if !imported.clips.isEmpty { change { $0.clips.append(contentsOf: imported.clips) } }
-                notices = imported.notices.joined(separator: "\n")
+                if ChatCutProjectImport.canLoad(url) {
+                    let parsed = try await Task.detached { try ChatCutProjectImport.load(url) }.value
+                    let converted = await convertChatCutProject(parsed, shift: end)
+                    change { doc in
+                        doc.clips.append(contentsOf: converted.document.clips)
+                        if let importedMedia = converted.document.media, !importedMedia.isEmpty {
+                            var pool = doc.media ?? []
+                            for item in importedMedia where !pool.contains(where: { $0.url == item.url }) {
+                                pool.append(item)
+                            }
+                            doc.media = pool
+                        }
+                        if let caps = converted.document.captions, !caps.isEmpty {
+                            doc.captions = ((doc.captions ?? []) + caps).sorted { $0.start < $1.start }
+                        }
+                        if let mk = converted.document.markers, !mk.isEmpty {
+                            doc.markers = ((doc.markers ?? []) + mk).sorted { $0.time < $1.time }
+                        }
+                    }
+                    notices = converted.notices.joined(separator: "\n")
+                } else {
+                    let legacy = try await Task.detached { try LegacyEdit.load(url) }.value
+                    let imported = await convertLegacyProject(legacy, shift: end)
+                    if !imported.clips.isEmpty { change { $0.clips.append(contentsOf: imported.clips) } }
+                    notices = imported.notices.joined(separator: "\n")
+                }
             } catch { self.error = error.localizedDescription }
         }
+    }
+
+    private var multicamCandidates: [Clip] {
+        let pool = selectedClips.count >= 2
+            ? Timeline.positioned(document.clips).filter { selectedClips.contains($0.id) }
+            : Timeline.positioned(document.clips)
+        return pool.filter { $0.hasAudio != false }
+    }
+
+    private func runMulticamSync() {
+        let candidates = multicamCandidates
+        guard candidates.count >= 2 else {
+            error = "多机位同步需要至少 2 个包含音频的片段（可多选或直接对当前时间线执行）。"
+            return
+        }
+        busy = true
+        busyMessage = "正在分析 \(candidates.count) 路音频互相关并计算多机位偏移…"
+        Task {
+            defer { busy = false; busyMessage = "" }
+            do {
+                let report = try await Task.detached {
+                    try await MediaAnalysis.analyzeMulticamSync(clips: candidates)
+                }.value
+                multicamReport = report
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func refreshVideoScopes() {
+        guard showScopes, let built = timeline else { return }
+        let targetTime = CMTime(seconds: max(0, playheadTime), preferredTimescale: 600)
+        let composition = built.composition
+        let videoComp = built.picture
+        scopeTask?.cancel()
+        scopeTask = Task {
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            let result: VideoScopeData? = await Task.detached(priority: .utility) {
+                let generator = AVAssetImageGenerator(asset: composition)
+                generator.videoComposition = videoComp
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: 320, height: 180)
+                generator.requestedTimeToleranceBefore = CMTime(seconds: 0.1, preferredTimescale: 600)
+                generator.requestedTimeToleranceAfter = CMTime(seconds: 0.1, preferredTimescale: 600)
+                guard let image = try? await generator.image(at: targetTime).image else { return nil }
+                return VideoScopeData.analyze(image)
+            }.value
+            guard !Task.isCancelled else { return }
+            scopeData = result
+        }
+    }
+}
+
+private struct MulticamSyncSheet: View {
+    let report: MediaAnalysis.MulticamSyncReport
+    @Binding var muteNonReferenceVideoAudio: Bool
+    let apply: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("多机位音频自动同步", systemImage: "camera.metering.multispot")
+                    .font(.headline)
+                Spacer()
+                Text("参考主轨：\(report.referenceClipName)")
+                    .font(.caption)
+                    .foregroundStyle(StudioPalette.accent)
+            }
+            Text("已基于双阶段 FFT 音频互相关算出各机位精确时间偏移（含长录制时钟漂移检测）。确认后将自动叠轨对齐并建立联动组，支持 ⌘Z 撤销。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            List(report.alignments) { item in
+                HStack(spacing: 10) {
+                    Text(item.suggestedLane > 0 ? "V\(item.suggestedLane)" : "A\(-item.suggestedLane)")
+                        .font(.caption.monospaced().weight(.semibold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(
+                            (item.suggestedLane > 0 ? StudioPalette.videoTrack : StudioPalette.audioTrack).opacity(0.22),
+                            in: RoundedRectangle(cornerRadius: 4)
+                        )
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(item.clipName).font(.callout.weight(.medium)).lineLimit(1)
+                            if item.isReference {
+                                Text("主参考").font(.caption2).padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(StudioPalette.accent.opacity(0.25), in: Capsule())
+                            }
+                        }
+                        HStack(spacing: 10) {
+                            Text(String(format: "位置 %.3fs", item.timelinePosition))
+                            if !item.isReference {
+                                Text(String(format: "偏移 %+.3fs", item.offsetSeconds))
+                                Text(String(format: "置信 %.0f%%", item.confidence * 100))
+                            }
+                            if let ppm = item.driftPPM {
+                                Text(String(format: "漂移 %+.1f ppm", ppm))
+                                    .foregroundStyle(abs(ppm) >= 50 ? .orange : .secondary)
+                            }
+                        }
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+            }
+            .frame(height: 200)
+
+            Toggle("静音非参考视频机位的原声（保留主参考音轨）", isOn: $muteNonReferenceVideoAudio)
+                .font(.caption)
+
+            HStack {
+                Spacer()
+                Button("取消", role: .cancel, action: cancel).keyboardShortcut(.cancelAction)
+                Button("应用多机位同步对齐", action: apply)
+                    .buttonStyle(.borderedProminent)
+                    .tint(StudioPalette.accent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 560)
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -1853,21 +2564,75 @@ private struct SafeAreaOverlay: View {
     }
 }
 
+private struct LinkedMediaImportSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var link = ""
+    @State private var append = true
+    var importMedia: (URL, Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("从媒体链接导入", systemImage: "link").font(.title3.bold())
+            Text("粘贴视频、音频或图片的 HTTPS 下载链接。下载后，素材可在本机剪辑。")
+                .font(.callout).foregroundStyle(.secondary)
+            TextField("HTTPS 下载链接", text: $link)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("HTTPS 下载链接")
+            Toggle("导入后追加到当前时间线", isOn: $append)
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("下载并导入") {
+                    guard let url = LinkedMediaDownload.url(from: link) else { return }
+                    dismiss()
+                    importMedia(url, append)
+                }
+                .keyboardShortcut(.defaultAction)
+                .tint(StudioPalette.accent)
+                .disabled(LinkedMediaDownload.url(from: link) == nil)
+            }
+        }
+        .padding(22)
+        .frame(width: 480)
+        .background(StudioPalette.panel)
+    }
+}
+
 private struct StudioExportSheet: View {
     @Environment(\.dismiss) private var dismiss
     let sequenceName: String
     let canvas: CanvasSettings
     let clipCount: Int
     let captionCount: Int
-    let duration: Double
+    let timelineDuration: CMTime
+    let selectedRange: Range<Double>?
     let canExportVideo: Bool
     let canExportAudio: Bool
-    var exportVideo: (Bool) -> Void
-    var exportAudio: () -> Void
+    var exportVideo: (VideoDeliveryFormat, Bool, Bool, Range<Double>?) -> Void
+    var exportAudio: (Range<Double>?) -> Void
     var exportSRT: () -> Void
+    var exportASS: () -> Void
     var exportFCPXML: () -> Void
+    var exportEDL: () -> Void
 
     @State private var burnCaptions = true
+    @State private var exportSection = false
+    @State private var rangeStart = ""
+    @State private var rangeEnd = ""
+    @State private var format = VideoDeliveryFormat.mp4
+    @State private var exportUHD = false
+
+    private var duration: Double { timelineDuration.seconds }
+    private var videoCanvas: CanvasSettings { exportUHD ? canvas.uhdExportCanvas : canvas }
+
+    private var section: Range<Double>? {
+        guard exportSection, let start = Double(rangeStart.isEmpty ? "0" : rangeStart),
+              let end = rangeEnd.isEmpty ? duration : Double(rangeEnd),
+              (try? Timeline.exportTimeRange(
+                  from: start, to: end, duration: timelineDuration, fps: canvas.fps
+              )) != nil else { return nil }
+        return start..<end
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -1882,28 +2647,65 @@ private struct StudioExportSheet: View {
             }
             Divider().overlay(StudioPalette.border)
 
-            if captionCount > 0 {
-                Toggle("将 \(captionCount) 条花字字幕直接烧录进 MP4 画面", isOn: $burnCaptions)
+            if canExportVideo {
+                HStack {
+                    Picker("格式", selection: $format) {
+                        ForEach(VideoDeliveryFormat.allCases.filter { $0 != .captionOverlay || captionCount > 0 }) {
+                            Text($0.label).tag($0)
+                        }
+                    }
+                    Picker("分辨率", selection: $exportUHD) {
+                        Text("工程分辨率").tag(false)
+                        Text("4K").tag(true)
+                    }
+                }
+            }
+
+            if duration > 0 && duration.isFinite {
+                Toggle("仅导出指定的音视频区间", isOn: $exportSection)
+                    .font(.callout)
+                if exportSection {
+                    HStack {
+                        TextField("起点（秒）", text: $rangeStart)
+                            .accessibilityLabel("起点（秒）")
+                        TextField("终点（秒）", text: $rangeEnd)
+                            .accessibilityLabel("终点（秒）")
+                        if let selectedRange, selectedRange.upperBound <= duration {
+                            Button("使用选中片段") {
+                                rangeStart = String(selectedRange.lowerBound)
+                                rangeEnd = String(selectedRange.upperBound)
+                            }
+                        }
+                    }
+                    Text(section == nil ? "区间需在当前时间线内，并至少包含一帧。" : "留空时使用时间线的起点或终点，导出时对齐帧边界。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            if captionCount > 0 && format != .captionOverlay {
+                Toggle("将 \(captionCount) 条花字字幕烧录进视频", isOn: $burnCaptions)
                     .font(.callout)
             }
 
             VStack(spacing: 9) {
                 exportRow(
-                    title: "MP4 高清视频（H.264 + AAC）",
-                    subtitle: "包含调色滤镜、竖屏模糊背景、自动闪避混音" + (burnCaptions && captionCount > 0 ? "及所见即所得字幕" : ""),
+                    title: format.label,
+                    subtitle: format == .gif
+                        ? "12 fps 社交动图（最多 30 秒，含字幕与动效）"
+                        : "\(videoCanvas.width)×\(videoCanvas.height) · \(videoCanvas.fps) fps"
+                            + (format.supportsAlpha ? " · 空白画面区域保留透明" : " · AAC 音频"),
                     icon: "film.fill",
                     primary: true,
-                    enabled: canExportVideo
-                ) { exportVideo(burnCaptions) }
+                    enabled: canExportVideo && (!exportSection || section != nil) && (format != .captionOverlay || captionCount > 0)
+                ) { exportVideo(format, exportUHD, burnCaptions, section) }
 
                 exportRow(
                     title: "M4A 纯享混音音频",
                     subtitle: "适用于播客发布或提取伴奏与配音轨",
                     icon: "waveform",
                     primary: false,
-                    enabled: canExportAudio,
-                    action: exportAudio
-                )
+                    enabled: canExportAudio && (!exportSection || section != nil)
+                ) { exportAudio(section) }
 
                 exportRow(
                     title: "SRT 独立外挂字幕",
@@ -1915,12 +2717,30 @@ private struct StudioExportSheet: View {
                 )
 
                 exportRow(
+                    title: "ASS 带样式外挂字幕",
+                    subtitle: "保留花字颜色、字号与对齐位置（SubStation Alpha v4+）",
+                    icon: "textformat.abc",
+                    primary: false,
+                    enabled: captionCount > 0,
+                    action: exportASS
+                )
+
+                exportRow(
                     title: "Final Cut Pro 工程（FCPXML 1.10）",
                     subtitle: "无损移交多轨道剪切点、画幅帧率与标记点继续精修",
                     icon: "timeline.selection",
                     primary: false,
                     enabled: clipCount > 0,
                     action: exportFCPXML
+                )
+
+                exportRow(
+                    title: "EDL 剪辑决策表（CMX 3600）",
+                    subtitle: "标准行业剪辑表，支持达芬奇 / Premiere / Avid 导入",
+                    icon: "list.bullet.rectangle",
+                    primary: false,
+                    enabled: clipCount > 0,
+                    action: exportEDL
                 )
             }
 
@@ -1948,7 +2768,7 @@ private struct StudioExportSheet: View {
             }
             Spacer()
             if primary {
-                Button("导出 MP4", action: action)
+                Button("导出视频", action: action)
                     .buttonStyle(.borderedProminent).tint(StudioPalette.accent)
                     .disabled(!enabled)
             } else {
@@ -2011,6 +2831,122 @@ func convertLegacyProject(_ legacy: LegacyEdit, shift: Double = 0) async -> (cli
 }
 
 @MainActor
+func convertChatCutProject(_ parsed: ChatCutProjectImport, shift: Double = 0) async -> (document: ProjectDocument, notices: [String]) {
+    var inspectedAssets: [String: Clip] = [:]
+    var mediaPool: [Clip] = []
+    var failedAssets = 0
+
+    for (assetID, asset) in parsed.assets {
+        do {
+            var base: Clip
+            if asset.type == "image" {
+                base = try await StillImage.makeClip(from: asset.url)
+            } else {
+                base = try await Timeline.inspect(asset.url)
+            }
+            base.title = asset.name
+            inspectedAssets[assetID] = base
+            mediaPool.append(base)
+        } catch {
+            failedAssets += 1
+        }
+    }
+
+    func nearestFPS(_ raw: Double) -> Int {
+        CanvasSettings.supportedFPS.min(by: { abs(Double($0) - raw) < abs(Double($1) - raw) }) ?? 30
+    }
+
+    func convertTimeline(_ tl: ChatCutProjectImport.ImportedTimeline, offset: Double) -> (
+        clips: [Clip], captions: [Caption], markers: [TimelineMarker], canvas: CanvasSettings, rejected: Int
+    ) {
+        var clips: [Clip] = []
+        var rejected = 0
+        for item in tl.items {
+            guard var clip = inspectedAssets[item.assetID] else {
+                rejected += 1
+                continue
+            }
+            clip.id = UUID()
+            if let name = item.name, !name.isEmpty { clip.title = name }
+            clip.lane = item.lane
+            clip.audioOnly = (item.type == "audio" || item.lane < 0) ? true : nil
+            clip.position = offset + item.positionSeconds
+            let rate = min(4.0, max(0.25, item.speed))
+            clip.speed = abs(rate - 1.0) < 0.001 ? nil : rate
+            let sourceStart = max(0, min(clip.duration - 0.05, item.sourceInSeconds))
+            let sourceSpan = item.durationSeconds * rate
+            clip.start = sourceStart
+            clip.end = min(clip.duration, sourceStart + max(0.05, sourceSpan))
+            clip.volume = item.volume
+            clip.opacity = item.opacity
+            clip.fadeIn = item.fadeInSeconds > 0.001 ? item.fadeInSeconds : nil
+            clip.fadeOut = item.fadeOutSeconds > 0.001 ? item.fadeOutSeconds : nil
+            if clip.isValid {
+                clips.append(clip)
+            } else {
+                rejected += 1
+            }
+        }
+        let captions = tl.captions.map { Caption(start: $0.start + offset, end: $0.end + offset, text: $0.text) }
+        let markers = tl.markers.map { TimelineMarker(time: $0.time + offset, title: $0.title) }
+        let canvas = CanvasSettings(width: tl.width, height: tl.height, fps: nearestFPS(tl.fps))
+        return (clips, captions, markers, canvas.isValid ? canvas : .landscape1080p, rejected)
+    }
+
+    var doc = ProjectDocument()
+    doc.media = mediaPool.isEmpty ? nil : mediaPool
+
+    var totalClips = 0
+    var totalRejected = 0
+    var otherSequences: [TimelineSequence] = []
+
+    let activeTL = parsed.timelines.first(where: \.isActive) ?? parsed.timelines.first
+    if let active = activeTL {
+        let res = convertTimeline(active, offset: shift)
+        doc.activeSequenceID = UUID()
+        doc.activeSequenceName = String(active.name.prefix(48))
+        doc.clips = res.clips
+        doc.captions = res.captions.isEmpty ? nil : res.captions
+        doc.markers = res.markers.isEmpty ? nil : res.markers
+        doc.canvas = res.canvas == .landscape1080p ? nil : res.canvas
+        doc.trackNames = active.trackNames.isEmpty ? nil : active.trackNames
+        doc.trackStates = active.trackStates.isEmpty ? nil : active.trackStates
+        totalClips += res.clips.count
+        totalRejected += res.rejected
+    }
+
+    for tl in parsed.timelines where tl.id != activeTL?.id {
+        let res = convertTimeline(tl, offset: 0)
+        let seq = TimelineSequence(
+            id: UUID(),
+            name: String(tl.name.prefix(48)),
+            clips: res.clips,
+            captions: res.captions.isEmpty ? nil : res.captions,
+            timelineLanes: nil,
+            trackStates: tl.trackStates.isEmpty ? nil : tl.trackStates,
+            trackNames: tl.trackNames.isEmpty ? nil : tl.trackNames,
+            canvas: res.canvas == .landscape1080p ? nil : res.canvas,
+            markers: res.markers.isEmpty ? nil : res.markers
+        )
+        if seq.isValid {
+            otherSequences.append(seq)
+            totalClips += res.clips.count
+            totalRejected += res.rejected
+        }
+    }
+    if !otherSequences.isEmpty {
+        doc.otherSequences = otherSequences
+    }
+
+    var notices = parsed.notices
+    notices.append("成功导入 \(totalClips) 个时间线片段，\(mediaPool.count) 个媒体池素材" + (totalRejected > 0 ? "（跳过 \(totalRejected) 个无法对齐的片段）" : "") + "。")
+    if failedAssets > 0 {
+        notices.append("有 \(failedAssets) 个媒体文件无法被 AVFoundation 读取。")
+    }
+    return (doc, notices)
+}
+
+@MainActor
 final class ProjectUndo {
     func apply(_ next: ProjectDocument, to document: Binding<ProjectDocument>, manager: UndoManager?) {
         let previous = document.wrappedValue
@@ -2060,5 +2996,596 @@ struct CaptionEditor: View {
         .padding(16)
         .frame(width: 620, height: 400)
         .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Native ScreenCaptureKit Screen Recorder
+
+@MainActor
+final class ScreenRecorderController: NSObject, ObservableObject {
+    @Published var isRecording = false
+    @Published var elapsed: TimeInterval = 0
+
+    private var stream: SCStream?
+    private var outputHandler: CaptureWriter?
+    private var timer: Timer?
+    private var startDate: Date?
+
+    func start() async throws {
+        guard !isRecording else { return }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = content.displays.first else {
+            throw ProposalError.invalid("未检测到可用的显示器。")
+        }
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let config = SCStreamConfiguration()
+        config.width = min(1920, display.width * 2)
+        config.height = min(1080, display.height * 2)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+        config.showsCursor = true
+        config.capturesAudio = true
+        config.sampleRate = 48_000
+        config.channelCount = 2
+
+        let dir = try StoragePaths.root().appendingPathComponent("Screen Recordings", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let outURL = dir.appendingPathComponent("screen-\(Int(Date().timeIntervalSince1970)).mp4")
+
+        let writer = try CaptureWriter(url: outURL, width: config.width, height: config.height)
+        let captureStream = SCStream(filter: filter, configuration: config, delegate: nil)
+        let videoQueue = DispatchQueue(label: "dev.winurechatcut.screen.video")
+        let audioQueue = DispatchQueue(label: "dev.winurechatcut.screen.audio")
+        try captureStream.addStreamOutput(writer, type: .screen, sampleHandlerQueue: videoQueue)
+        try captureStream.addStreamOutput(writer, type: .audio, sampleHandlerQueue: audioQueue)
+        try await captureStream.startCapture()
+
+        self.stream = captureStream
+        self.outputHandler = writer
+        self.startDate = Date()
+        self.elapsed = 0
+        self.isRecording = true
+        self.timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let start = self.startDate else { return }
+                self.elapsed = Date().timeIntervalSince(start)
+            }
+        }
+    }
+
+    func stop() async throws -> URL? {
+        guard isRecording else { return nil }
+        timer?.invalidate()
+        timer = nil
+        isRecording = false
+        let currentStream = stream
+        let currentWriter = outputHandler
+        stream = nil
+        outputHandler = nil
+        try? await currentStream?.stopCapture()
+        return await currentWriter?.finish()
+    }
+
+    private final class CaptureWriter: NSObject, SCStreamOutput, @unchecked Sendable {
+        private let url: URL
+        private let writer: AVAssetWriter
+        private let videoInput: AVAssetWriterInput
+        private let audioInput: AVAssetWriterInput
+        private let lock = NSLock()
+        private var started = false
+        private var finished = false
+
+        init(url: URL, width: Int, height: Int) throws {
+            self.url = url
+            self.writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+            let evenW = max(2, width - (width % 2))
+            let evenH = max(2, height - (height % 2))
+            self.videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: evenW,
+                AVVideoHeightKey: evenH,
+                AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 8_000_000]
+            ])
+            self.videoInput.expectsMediaDataInRealTime = true
+            self.audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: 2,
+                AVEncoderBitRateKey: 192_000
+            ])
+            self.audioInput.expectsMediaDataInRealTime = true
+            if writer.canAdd(videoInput) { writer.add(videoInput) }
+            if writer.canAdd(audioInput) { writer.add(audioInput) }
+            super.init()
+        }
+
+        func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+            guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
+            lock.lock()
+            defer { lock.unlock() }
+            guard !finished else { return }
+            if !started {
+                guard type == .screen else { return }
+                let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                guard writer.startWriting() else { return }
+                writer.startSession(atSourceTime: pts)
+                started = true
+            }
+            if type == .screen, videoInput.isReadyForMoreMediaData {
+                videoInput.append(sampleBuffer)
+            } else if type == .audio, audioInput.isReadyForMoreMediaData {
+                audioInput.append(sampleBuffer)
+            }
+        }
+
+        func finish() async -> URL? {
+            lock.lock()
+            let wasStarted = started
+            finished = true
+            lock.unlock()
+            guard wasStarted else { return nil }
+            videoInput.markAsFinished()
+            audioInput.markAsFinished()
+            await writer.finishWriting()
+            return writer.status == .completed ? url : nil
+        }
+    }
+}
+
+// MARK: - Design Styles Sheet (Unlocks ChatCut's `design_styles` Locally & Free)
+
+private struct DesignStylesSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let activeStyle: DesignStyle?
+    let currentCaptionStyle: CaptionStyle
+    let currentFilter: ColorFilterPreset
+    let applyStyle: (DesignStyle) -> Void
+
+    @State private var styles: [DesignStyle] = DesignStyleStore.allStyles()
+    @State private var newName = ""
+    @State private var newAccent = "#F59E0B"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("品牌设计风格预设（Design Styles）", systemImage: "paintpalette.fill")
+                    .font(.headline)
+                Spacer()
+                if let activeStyle {
+                    Text("当前：\(activeStyle.name)")
+                        .font(.caption)
+                        .foregroundStyle(StudioPalette.accent)
+                }
+            }
+            Text("一键统一整条时间线的花字字幕样式、调色预设与动效字卡主题色，支持保存自己的品牌风格（无会员限制）。")
+                .font(.caption).foregroundStyle(.secondary)
+
+            List(styles) { style in
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(Color(hex: style.accentHex))
+                        .frame(width: 16, height: 16)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(style.name).font(.callout.weight(.semibold))
+                        Text("字幕：\(style.captionStyle.preset.label) · 调色：\(style.defaultFilter.label) · 字卡：\(style.titleKind.label)")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("应用") { applyStyle(style) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(StudioPalette.accent)
+                        .controlSize(.small)
+                }
+            }
+            .frame(height: 220)
+
+            HStack(spacing: 8) {
+                TextField("将当前工程风格保存为新预设…", text: $newName)
+                    .textFieldStyle(.roundedBorder)
+                TextField("#F59E0B", text: $newAccent)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 84)
+                Button("保存预设") {
+                    let style = DesignStyle(
+                        name: newName.trimmingCharacters(in: .whitespacesAndNewlines),
+                        accentHex: newAccent,
+                        captionStyle: currentCaptionStyle,
+                        defaultFilter: currentFilter,
+                        titleKind: .lowerThird
+                    )
+                    if style.isValid, (try? DesignStyleStore.saveCustomStyle(style)) != nil {
+                        styles = DesignStyleStore.allStyles()
+                        newName = ""
+                    }
+                }
+                .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            HStack {
+                Spacer()
+                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 560)
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Motion Graphics Overlay Editor Sheet
+
+private struct MotionGraphicsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var overlays: [MotionGraphicOverlay]
+    let playhead: Double
+    let defaultAccentHex: String
+    let save: ([MotionGraphicOverlay]) -> Void
+
+    @State private var draftKind: MotionGraphicOverlay.Kind = .lowerThird
+    @State private var draftTitle = ""
+    @State private var draftSubtitle = ""
+    @State private var draftDuration = 3.5
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("动效字卡与花字叠层（Motion Graphics）", systemImage: "sparkles.rectangle.stack")
+                    .font(.headline)
+                Spacer()
+                Text("共 \(overlays.count) 项").font(.caption).foregroundStyle(.secondary)
+            }
+
+            GroupBox("在播放头（\(String(format: "%.2fs", max(0, playhead)))）添加新动效字卡") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Picker("类型", selection: $draftKind) {
+                            ForEach(MotionGraphicOverlay.Kind.allCases) { kind in
+                                Text(kind.label).tag(kind)
+                            }
+                        }.frame(width: 220)
+                        Spacer()
+                        Text("时长(s)").font(.caption).foregroundStyle(.secondary)
+                        TextField("3.5", value: $draftDuration, format: .number.precision(.fractionLength(0...1)))
+                            .textFieldStyle(.roundedBorder).frame(width: 58)
+                    }
+                    TextField("主标题文案（例如：陈明 · 产品负责人 / 第一章）", text: $draftTitle)
+                        .textFieldStyle(.roundedBorder)
+                    HStack {
+                        TextField("副标题（可选）", text: $draftSubtitle)
+                            .textFieldStyle(.roundedBorder)
+                        Button("添加字卡") {
+                            let start = max(0, playhead)
+                            let item = MotionGraphicOverlay(
+                                kind: draftKind,
+                                start: start,
+                                end: start + max(0.5, draftDuration),
+                                title: draftTitle.trimmingCharacters(in: .whitespacesAndNewlines),
+                                subtitle: draftSubtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draftSubtitle,
+                                accentHex: defaultAccentHex
+                            )
+                            if item.isValid {
+                                overlays.append(item)
+                                overlays.sort { $0.start < $1.start }
+                                draftTitle = ""
+                                draftSubtitle = ""
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(StudioPalette.accent)
+                        .disabled(draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }.padding(6)
+            }
+
+            List {
+                ForEach(overlays) { item in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(item.kind.label)
+                                    .font(.caption2)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(StudioPalette.accent.opacity(0.22), in: Capsule())
+                                Text(item.title).font(.callout.weight(.medium))
+                            }
+                            Text(String(format: "%.2fs – %.2fs%@", item.start, item.end, item.subtitle.map { " · \($0)" } ?? ""))
+                                .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("删除", systemImage: "trash") {
+                            overlays.removeAll { $0.id == item.id }
+                        }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                    }
+                }
+            }
+            .frame(height: 170)
+
+            HStack {
+                Spacer()
+                Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存到时间线") { save(overlays) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(StudioPalette.accent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 600)
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - BYOK AI Media & Offline TTS Generator Sheet
+
+private struct BYOKGenerationSheet: View {
+    enum Tab: String, CaseIterable, Identifiable {
+        case localTTS = "本机离线配音"
+        case byokImage = "BYOK 云端生图"
+        case byokSpeech = "BYOK 云端配音"
+        var id: String { rawValue }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    let completed: (URL, Bool, Bool) -> Void
+
+    @State private var tab: Tab = .localTTS
+    @State private var prompt = ""
+    @State private var voiceName = ""
+    @State private var rateWPM = 185
+    @State private var appendToTimeline = true
+    @State private var running = false
+    @State private var errorMessage: String?
+
+    @AppStorage("byokImageEndpoint") private var imageEndpoint = "https://api.openai.com/v1/images/generations"
+    @AppStorage("byokImageModel") private var imageModel = "gpt-image-1"
+    @AppStorage("byokSpeechEndpoint") private var speechEndpoint = "https://api.openai.com/v1/audio/speech"
+    @AppStorage("byokSpeechModel") private var speechModel = "tts-1-hd"
+    @AppStorage("byokSpeechVoice") private var speechVoice = "alloy"
+    @State private var apiKey = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("AI 媒体与配音生成（零会员门槛）", systemImage: "wand.and.stars.inverse")
+                .font(.headline)
+            Picker("", selection: $tab) {
+                ForEach(Tab.allCases) { t in Text(t.rawValue).tag(t) }
+            }
+            .pickerStyle(.segmented)
+
+            if tab == .localTTS {
+                Text("直接调用 macOS 本机语音引擎生成配音文件，无需联网、无需 API Key，生成后自动入素材池并可上轨。")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    TextField("音色名（留空用系统默认，如 Tingting / Samantha）", text: $voiceName)
+                        .textFieldStyle(.roundedBorder)
+                    Text("语速").font(.caption).foregroundStyle(.secondary)
+                    TextField("185", value: $rateWPM, format: .number)
+                        .textFieldStyle(.roundedBorder).frame(width: 58)
+                }
+            } else {
+                Text("填入你自己的 OpenAI 兼容端点与 API Key（密钥仅存本次会话内存，不上传也不收费）。")
+                    .font(.caption).foregroundStyle(.secondary)
+                if tab == .byokImage {
+                    TextField("生图端点 (HTTPS)", text: $imageEndpoint).textFieldStyle(.roundedBorder)
+                    TextField("模型名 (如 gpt-image-1)", text: $imageModel).textFieldStyle(.roundedBorder)
+                } else {
+                    TextField("TTS 端点 (HTTPS)", text: $speechEndpoint).textFieldStyle(.roundedBorder)
+                    HStack {
+                        TextField("模型 (如 tts-1-hd)", text: $speechModel).textFieldStyle(.roundedBorder)
+                        TextField("音色 (如 alloy)", text: $speechVoice).textFieldStyle(.roundedBorder)
+                    }
+                }
+                SecureField("API Key (sk-...)", text: $apiKey).textFieldStyle(.roundedBorder)
+            }
+
+            TextEditor(text: $prompt)
+                .font(.body)
+                .frame(height: 92)
+                .padding(4)
+                .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(StudioPalette.border))
+
+            Toggle("生成后立即追加到当前时间线", isOn: $appendToTimeline)
+                .font(.caption)
+
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.red)
+            }
+
+            HStack {
+                if running { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("开始生成") { runGeneration() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(StudioPalette.accent)
+                    .disabled(running || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(18)
+        .frame(width: 540)
+        .preferredColorScheme(.dark)
+    }
+
+    private func runGeneration() {
+        running = true
+        errorMessage = nil
+        let text = prompt
+        let currentTab = tab
+        let append = appendToTimeline
+        Task {
+            defer { running = false }
+            do {
+                switch currentTab {
+                case .localTTS:
+                    let url = try await BYOKMediaGenerator.generateOfflineTTS(
+                        text: text, voice: voiceName.isEmpty ? nil : voiceName, rateWPM: rateWPM
+                    )
+                    completed(url, false, append)
+                case .byokImage:
+                    let url = try await BYOKMediaGenerator.generateImageBYOK(
+                        prompt: text, endpoint: imageEndpoint, apiKey: apiKey, model: imageModel
+                    )
+                    completed(url, true, append)
+                case .byokSpeech:
+                    let url = try await BYOKMediaGenerator.generateSpeechBYOK(
+                        text: text, endpoint: speechEndpoint, apiKey: apiKey, model: speechModel, voice: speechVoice
+                    )
+                    completed(url, false, append)
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+private extension Color {
+    init(hex: String) {
+        let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
+        guard cleaned.count == 6, let val = UInt32(cleaned, radix: 16) else {
+            self = StudioPalette.accent
+            return
+        }
+        self.init(
+            red: Double((val >> 16) & 0xFF) / 255.0,
+            green: Double((val >> 8) & 0xFF) / 255.0,
+            blue: Double(val & 0xFF) / 255.0
+        )
+    }
+}
+
+// MARK: - Native WebKit HTML Motion Graphic Studio Sheet
+
+private struct HTMLMotionSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let canvas: CanvasSettings
+    let playhead: Double
+    let onBaked: (Clip, Int, Double) -> Void
+
+    @State private var selectedTemplateID: String = HTMLMotionRenderer.builtInTemplates[0].id
+    @State private var title: String = HTMLMotionRenderer.builtInTemplates[0].name
+    @State private var htmlCode: String = HTMLMotionRenderer.builtInTemplates[0].html
+    @State private var duration: Double = HTMLMotionRenderer.builtInTemplates[0].defaultDuration
+    @State private var targetLane: Int = 2
+    @State private var baseURL: URL? = nil
+    @State private var baking = false
+    @State private var progress: Double = 0
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("HTML / Canvas 透明动效视频轨（WebKit 逐帧渲染）", systemImage: "chevron.left.forwardslash.chevron.right")
+                    .font(.headline)
+                Spacer()
+                Button("导入本地 .html 文件…") { importHTMLFile() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(baking)
+            }
+            Text("对标原版 Flux HTML 动效轨道：使用透明背景 HTML/CSS/JS/Canvas，实现 `window.renderFrame(frame, time, duration, progress, w, h)` 即可按帧烘焙为带 Alpha 透明通道的 ProRes 4444 视频片段并放置到任意视频轨。")
+                .font(.caption).foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                ForEach(HTMLMotionRenderer.builtInTemplates) { tpl in
+                    Button(tpl.name) {
+                        selectedTemplateID = tpl.id
+                        title = tpl.name
+                        htmlCode = tpl.html
+                        duration = tpl.defaultDuration
+                        baseURL = nil
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(selectedTemplateID == tpl.id ? StudioPalette.accent : .secondary)
+                    .controlSize(.small)
+                }
+            }
+
+            HStack(spacing: 12) {
+                TextField("动效片段名称", text: $title).textFieldStyle(.roundedBorder)
+                Text("时长(s)").font(.caption).foregroundStyle(.secondary)
+                TextField("3.0", value: $duration, format: .number.precision(.fractionLength(0...1)))
+                    .textFieldStyle(.roundedBorder).frame(width: 56)
+                Picker("目标轨", selection: $targetLane) {
+                    Text("V1").tag(1)
+                    Text("V2（叠加层）").tag(2)
+                    Text("V3（顶层）").tag(3)
+                }.frame(width: 128)
+            }
+
+            TextEditor(text: $htmlCode)
+                .font(.system(.caption, design: .monospaced))
+                .frame(height: 260)
+                .padding(6)
+                .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(StudioPalette.border))
+
+            if baking {
+                VStack(alignment: .leading, spacing: 4) {
+                    ProgressView(value: progress)
+                    Text(String(format: "正在逐帧透明渲染 ProRes 4444 动效（%.0f%%）…", progress * 100))
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.red)
+            }
+
+            HStack {
+                Text("插入位置：播放头 \(String(format: "%.2fs", max(0, playhead))) · 画幅 \(canvas.width)×\(canvas.height) @ \(canvas.fps)fps")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Spacer()
+                Button("取消", role: .cancel) { dismiss() }.disabled(baking)
+                Button("逐帧渲染并放到视频轨") { startBake() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(StudioPalette.accent)
+                    .disabled(baking || htmlCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(18)
+        .frame(width: 720)
+        .preferredColorScheme(.dark)
+    }
+
+    private func importHTMLFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.html]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if let text = try? String(contentsOf: url, encoding: .utf8) {
+            htmlCode = text
+            title = url.deletingPathExtension().lastPathComponent
+            baseURL = url.deletingLastPathComponent()
+            selectedTemplateID = ""
+        }
+    }
+
+    private func startBake() {
+        baking = true
+        progress = 0
+        errorMessage = nil
+        let code = htmlCode
+        let clipTitle = title
+        let dur = duration
+        let lane = targetLane
+        let startPos = max(0, playhead)
+        let base = baseURL
+        let w = min(1920, canvas.width)
+        let h = min(1920, canvas.height)
+        let fps = canvas.fps
+        Task {
+            defer { baking = false }
+            do {
+                let clip = try await HTMLMotionRenderer.renderToClip(
+                    html: code, title: clipTitle, duration: dur,
+                    width: w, height: h, fps: fps, baseURL: base
+                ) { p in
+                    progress = p
+                }
+                onBaked(clip, lane, startPos)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 }

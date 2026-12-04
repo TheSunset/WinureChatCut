@@ -31,12 +31,16 @@ struct TimelineSequence: Codable, Identifiable, Hashable {
     var canvas: CanvasSettings?
     var markers: [TimelineMarker]?
     var captionStyle: CaptionStyle?
+    var overlays: [MotionGraphicOverlay]?
+    var designStyle: DesignStyle?
     var autoDuckBGM: Bool?
 
     var isValid: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.count <= 64
             && clips.allSatisfy(\.isValid) && Set(clips.map(\.id)).count == clips.count
             && (captions ?? []).allSatisfy(\.isValid)
+            && (overlays ?? []).allSatisfy(\.isValid)
+            && (designStyle?.isValid ?? true)
             && (canvas?.isValid ?? true)
             && (captionStyle?.isValid ?? true)
             && (markers ?? []).allSatisfy(\.isValid)
@@ -68,6 +72,8 @@ struct ProjectDocument: FileDocument, Equatable {
         var canvas: CanvasSettings?
         var markers: [TimelineMarker]?
         var captionStyle: CaptionStyle?
+        var overlays: [MotionGraphicOverlay]?
+        var designStyle: DesignStyle?
         var autoDuckBGM: Bool?
         var activeSequenceID: UUID?
         var activeSequenceName: String?
@@ -97,6 +103,8 @@ struct ProjectDocument: FileDocument, Equatable {
     var canvas: CanvasSettings?
     var markers: [TimelineMarker]?
     var captionStyle: CaptionStyle?
+    var overlays: [MotionGraphicOverlay]?
+    var designStyle: DesignStyle?
     var autoDuckBGM: Bool?
     var activeSequenceID: UUID?
     var activeSequenceName: String?
@@ -140,6 +148,42 @@ struct ProjectDocument: FileDocument, Equatable {
 
     init(configuration: ReadConfiguration) throws {
         self = try Self.read(configuration.file)
+    }
+
+    mutating func relinkMedia(from source: URL, to replacement: Clip) throws {
+        let references = (clips + (media ?? []) + (otherSequences ?? []).flatMap(\.clips))
+            .filter { $0.url == source }
+        guard !references.isEmpty else { return }
+        guard references.allSatisfy({ clip in
+            let needsAudio = clip.track < 0 || clip.audioOnly == true || clip.hasAudio == true
+            let needsVideo = clip.track > 0 && clip.audioOnly != true
+            return clip.start >= replacement.start && clip.end <= replacement.end
+                && (!needsAudio || replacement.hasAudio == true)
+                && (!needsVideo || replacement.audioOnly != true)
+        }) else {
+            throw EditError.incompatibleReplacement
+        }
+
+        func updated(_ clips: [Clip]) -> [Clip] {
+            clips.map { clip in
+                guard clip.url == source else { return clip }
+                var result = clip
+                result.url = replacement.url
+                result.originalURL = replacement.originalURL
+                result.duration = replacement.duration
+                result.hasAudio = replacement.hasAudio
+                return result
+            }
+        }
+
+        clips = updated(clips)
+        media = media.map(updated)
+        otherSequences = otherSequences?.map { sequence in
+            var result = sequence
+            result.clips = updated(sequence.clips)
+            return result
+        }
+        transcripts = transcripts?.filter { $0.source != source && $0.source != replacement.url }
     }
 
     mutating func createSequence(named requestedName: String, canvas newCanvas: CanvasSettings, copyCurrent: Bool) throws {
@@ -221,6 +265,8 @@ struct ProjectDocument: FileDocument, Equatable {
             canvas: canvas,
             markers: markers,
             captionStyle: captionStyle,
+            overlays: overlays,
+            designStyle: designStyle,
             autoDuckBGM: autoDuckBGM
         )
     }
@@ -236,6 +282,8 @@ struct ProjectDocument: FileDocument, Equatable {
         canvas = sequence.canvas
         markers = sequence.markers
         captionStyle = sequence.captionStyle
+        overlays = sequence.overlays
+        designStyle = sequence.designStyle
         autoDuckBGM = sequence.autoDuckBGM
     }
 
@@ -245,6 +293,8 @@ struct ProjectDocument: FileDocument, Equatable {
               (project.transcripts ?? []).allSatisfy(\.isValid),
               (project.canvas?.isValid ?? true),
               (project.captionStyle?.isValid ?? true),
+              (project.overlays ?? []).allSatisfy(\.isValid),
+              (project.designStyle?.isValid ?? true),
               (project.markers ?? []).allSatisfy(\.isValid),
               Set((project.markers ?? []).map(\.id)).count == (project.markers ?? []).count,
               (project.otherSequences ?? []).allSatisfy(\.isValid),
@@ -324,6 +374,8 @@ struct ProjectDocument: FileDocument, Equatable {
         document.canvas = content.canvas
         document.markers = content.markers
         document.captionStyle = content.captionStyle
+        document.overlays = content.overlays
+        document.designStyle = content.designStyle
         document.autoDuckBGM = content.autoDuckBGM
         document.activeSequenceID = content.activeSequenceID
         document.activeSequenceName = content.activeSequenceName
@@ -358,6 +410,8 @@ struct ProjectDocument: FileDocument, Equatable {
             canvas: canvas == .landscape1080p ? nil : canvas,
             markers: (markers?.isEmpty == false) ? markers : nil,
             captionStyle: captionStyle == .standard ? nil : captionStyle,
+            overlays: (overlays?.isEmpty == false) ? overlays : nil,
+            designStyle: designStyle,
             autoDuckBGM: autoDuckBGM == true ? true : nil,
             activeSequenceID: (otherSequences?.isEmpty == false || activeSequenceName != nil) ? currentSequenceID : nil,
             activeSequenceName: activeSequenceName,

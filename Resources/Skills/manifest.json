@@ -6,25 +6,65 @@
       "title": "时间线精剪",
       "summary": "按指定时间修剪、切分、变速、打标记、平滑音频或移动片段。",
       "example": "切掉第一个视频开头的 2 秒，将播放速度调为 1.25 倍并平滑音频切点",
-      "keywords": ["时间轴", "时间线", "修剪", "切分", "分割", "开头", "结尾", "音量", "变速", "倍速", "标记", "trim", "split", "speed", "timeline"],
+      "keywords": [
+        "时间轴",
+        "时间线",
+        "修剪",
+        "切分",
+        "分割",
+        "开头",
+        "结尾",
+        "音量",
+        "变速",
+        "倍速",
+        "标记",
+        "trim",
+        "split",
+        "speed",
+        "timeline"
+      ],
       "usesTranscript": false,
-      "references": ["references/time-coordinates.md"]
+      "references": [
+        "references/time-coordinates.md"
+      ]
     },
     {
       "id": "talking-head",
       "title": "口播精剪",
       "summary": "结合本机转录与静音波形检测，删掉口癖、长停顿或重复表述并同步字幕。",
       "example": "自动检测并剪掉选中口播片段的长停顿和口癖，波纹闭合空隙并平滑切口声音",
-      "keywords": ["口播", "口癖", "废话", "长停顿", "气口", "静音", "重复表述", "重录", "采访", "访谈", "filler", "retake", "talking head", "silence"],
+      "keywords": [
+        "口播",
+        "口癖",
+        "废话",
+        "长停顿",
+        "气口",
+        "静音",
+        "重复表述",
+        "重录",
+        "采访",
+        "访谈",
+        "filler",
+        "retake",
+        "talking head",
+        "silence"
+      ],
       "usesTranscript": true,
-      "references": ["references/speech-cuts.md"]
+      "references": [
+        "references/speech-cuts.md"
+      ]
     },
     {
       "id": "captions",
       "title": "字幕整理",
       "summary": "用本机转录生成字幕，结合画面人脸安全区整理断句与时间。",
       "example": "给选中片段添加与原声对齐的中文字幕，断句简短自然",
-      "keywords": ["字幕", "srt", "caption", "subtitle"],
+      "keywords": [
+        "字幕",
+        "srt",
+        "caption",
+        "subtitle"
+      ],
       "usesTranscript": true,
       "references": []
     },
@@ -33,7 +73,18 @@
       "title": "竖屏短视频改版",
       "summary": "切换为 9:16 竖屏画幅，抽帧检查人物构图并调整画面缩放。",
       "example": "把当前工程改成 9:16 竖屏短视频画幅，检查人物画面并适当放大居中",
-      "keywords": ["竖屏", "9:16", "抖音", "短视频", "画幅", "构图", "reframe", "vertical", "shorts", "reels"],
+      "keywords": [
+        "竖屏",
+        "9:16",
+        "抖音",
+        "短视频",
+        "画幅",
+        "构图",
+        "reframe",
+        "vertical",
+        "shorts",
+        "reels"
+      ],
       "usesTranscript": false,
       "references": []
     },
@@ -42,7 +93,231 @@
       "title": "镜头拆解与混剪",
       "summary": "自动检测视频硬切点、抽帧浏览画面内容，打点标记或挑出高光镜头。",
       "example": "检测这个视频里的镜头切换点并抽帧查看画面，给每个镜头打上标记",
-      "keywords": ["镜头", "拆解", "混剪", "切点", "画面", "抽帧", "高光", "scene", "montage", "b-roll"],
+      "keywords": [
+        "镜头",
+        "拆解",
+        "混剪",
+        "切点",
+        "画面",
+        "抽帧",
+        "高光",
+        "scene",
+        "montage",
+        "b-roll"
+      ],
+      "usesTranscript": false,
+      "references": []
+    },
+    {
+      "id": "create-motion-graphics",
+      "title": "HTML/Canvas 动效与字卡设计",
+      "summary": "编写透明背景 HTML/CSS/JS/Canvas 动效并烘焙为 ProRes 4444 透明视频轨，或添加标题卡/人名条/重点徽章。",
+      "example": "用 HTML/Canvas 做一个赛博风数据增长卡片动效放到第 2 秒的 V2 轨，持续 3.5 秒",
+      "keywords": [
+        "动效",
+        "html",
+        "canvas",
+        "字卡",
+        "片头",
+        "人名条",
+        "lower-third",
+        "motion graphic",
+        "mg",
+        "动画",
+        "徽章",
+        "标题卡",
+        "进度条"
+      ],
+      "usesTranscript": false,
+      "references": []
+    },
+    {
+      "id": "create-pixel-processor",
+      "title": "调色、LUT、转场与视觉特效",
+      "summary": "配置电影级调色滤镜、.cube 3D LUT、10 种专业视频转场、四边裁剪、几何蒙版、像素特效与关键帧动画。",
+      "example": "给选中片段套用电影青橙色调，加上圆形光圈入场转场、轻微暗角和胶片颗粒",
+      "keywords": [
+        "调色",
+        "滤镜",
+        "lut",
+        "cube",
+        "转场",
+        "特效",
+        "模糊",
+        "暗角",
+        "锐化",
+        "颗粒",
+        "故障",
+        "glitch",
+        "蒙版",
+        "裁剪",
+        "关键帧",
+        "旋转",
+        "镜像"
+      ],
+      "usesTranscript": false,
+      "references": []
+    },
+    {
+      "id": "multicam-sync",
+      "title": "多机位音频同步与切机位",
+      "summary": "基于双阶段 FFT 音频互相关与时钟漂移检测，自动对齐多台相机视频和独立录音机音轨。",
+      "example": "把当前时间线上的主机位、副机位和独立录音自动对齐并静音相机原声",
+      "keywords": [
+        "多机位",
+        "同步",
+        "机位",
+        "multicam",
+        "sync",
+        "对齐",
+        "录音机",
+        "播客多机位",
+        "漂移"
+      ],
+      "usesTranscript": false,
+      "references": []
+    },
+    {
+      "id": "voice-isolation",
+      "title": "人声隔离降噪与专业音效",
+      "summary": "执行离线 AI 人声隔离去底噪/去混响，配合三段 EQ、动态压缩、回声延迟、混响与 -14 LUFS 响度标准化。",
+      "example": "对当前口播视频开启人声降噪隔离，消除背景空调嗡嗡声和房间回声",
+      "keywords": [
+        "降噪",
+        "人声隔离",
+        "去混响",
+        "去底噪",
+        "电流声",
+        "音效",
+        "eq",
+        "均衡器",
+        "压缩",
+        "混响",
+        "延迟",
+        "响度",
+        "lufs",
+        "isolate_voice",
+        "noise"
+      ],
+      "usesTranscript": false,
+      "references": []
+    },
+    {
+      "id": "replace-background",
+      "title": "AI 人像抠像与绿幕换背景",
+      "summary": "使用 Apple Vision AI 人像去背景或绿幕/蓝幕色度键抠图换背景，支持 ProRes 4444 Alpha 透明导出。",
+      "example": "把 V2 轨的人物抠像去背景，合成到 V1 轨的演播室背景图上",
+      "keywords": [
+        "换背景",
+        "抠像",
+        "去背景",
+        "绿幕",
+        "蓝幕",
+        "色度键",
+        "人像抠图",
+        "chroma",
+        "green screen",
+        "background",
+        "matte",
+        "alpha"
+      ],
+      "usesTranscript": false,
+      "references": []
+    },
+    {
+      "id": "beat-montage",
+      "title": "音乐卡点混剪",
+      "summary": "检测背景音乐的 BPM 与精准节拍脉冲，按鼓点自动打标并对齐画面剪切点与冲击转场。",
+      "example": "检测这首 BGM 的节拍和 BPM，把上面的视频镜头按鼓点卡点混剪并加上闪白转场",
+      "keywords": [
+        "卡点",
+        "节拍",
+        "鼓点",
+        "bpm",
+        "音乐混剪",
+        "节奏",
+        "beat",
+        "beats",
+        "detect_beats"
+      ],
+      "usesTranscript": false,
+      "references": []
+    },
+    {
+      "id": "auto-screen-recorder",
+      "title": "录屏演示精修（软件/产品 Demo）",
+      "summary": "配合原生 ScreenCaptureKit 录屏，自动剪除停顿、用关键帧放大关键操作区并叠加 HTML 重点提示徽章。",
+      "example": "帮我精修刚才录制的软件演示视频：剪掉空白等待，在重点操作处放大并加上提示徽章",
+      "keywords": [
+        "录屏",
+        "演示",
+        "教程",
+        "demo",
+        "screen",
+        "record",
+        "操作演示",
+        "录屏精修"
+      ],
+      "usesTranscript": true,
+      "references": []
+    },
+    {
+      "id": "app-promo-guide",
+      "title": "软件 / App / 网站宣传片制作",
+      "summary": "规划软件宣传片节奏：痛点开场 → 产品演示 → HTML 数据增长看板 → 统一品牌风格与 4K/竖屏双端交付。",
+      "example": "用时间线上的录屏和素材制作一条 30 秒高质感 SaaS 软件宣传片",
+      "keywords": [
+        "宣传片",
+        "产品宣传",
+        "软件宣传",
+        "saas",
+        "app",
+        "promo",
+        "发布会",
+        "产品演示"
+      ],
+      "usesTranscript": true,
+      "references": []
+    },
+    {
+      "id": "ugc-ad-guide",
+      "title": "电商带货 / UGC 产品广告精剪",
+      "summary": "打造高完播带货短视频：黄金 3 秒钩子、去口癖快节奏口播、人脸自动居中竖屏构图与醒目花字。",
+      "example": "把这段产品介绍口播剪成 9:16 爆款带货短视频，去掉口癖加上综艺黄字和卖点角标",
+      "keywords": [
+        "带货",
+        "电商",
+        "广告",
+        "ugc",
+        "种草",
+        "产品广告",
+        "短视频带货",
+        "卖点",
+        "转化"
+      ],
+      "usesTranscript": true,
+      "references": []
+    },
+    {
+      "id": "short-film-guide",
+      "title": "剧情短片剪辑与工程交付体检",
+      "summary": "多序列管理粗剪/精剪、影院级调色与声音层次打磨，交付前执行全项目健康体检与多格式母版输出。",
+      "example": "检查当前短片工程有没有缺失素材或轨道重叠，统一影院纪录片风格并准备交付",
+      "keywords": [
+        "短片",
+        "电影",
+        "剧情",
+        "分镜",
+        "体检",
+        "诊断",
+        "交付",
+        "母版",
+        "short film",
+        "validate",
+        "doctor",
+        "edl",
+        "fcpxml"
+      ],
       "usesTranscript": false,
       "references": []
     }

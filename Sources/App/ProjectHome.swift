@@ -473,11 +473,13 @@ struct ProjectHome: View {
 
     private func chooseProject(importing: Bool) {
         let panel = NSOpenPanel()
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = importing
         panel.treatsFilePackagesAsDirectories = false
         panel.allowsMultipleSelection = false
         if importing {
-            panel.allowedContentTypes = ProjectDocument.readableContentTypes + [.json, UTType(filenameExtension: "ccproj") ?? .data]
+            let chatcutType = UTType(filenameExtension: "chatcutproject") ?? .folder
+            panel.allowedContentTypes = ProjectDocument.readableContentTypes + [chatcutType, .json, UTType(filenameExtension: "ccproj") ?? .data]
+            panel.message = "支持导入 .winurecut、ChatCut 0.11 (.chatcutproject) 及旧版 OpenChatCut (.ccproj/.json) 工程"
         } else {
             panel.allowedContentTypes = ProjectDocument.readableContentTypes
         }
@@ -496,6 +498,12 @@ struct ProjectHome: View {
                 let extensionName = source.pathExtension.lowercased()
                 if extensionName == ProjectDocument.packageExtension {
                     _ = try library.create(ProjectDocument.load(source), named: name, preserving: source)
+                } else if ChatCutProjectImport.canLoad(source) {
+                    let parsed = try await Task.detached { try ChatCutProjectImport.load(source) }.value
+                    let converted = await convertChatCutProject(parsed)
+                    let finalName = parsed.projectName.isEmpty ? name : parsed.projectName
+                    _ = try library.create(converted.document, named: finalName)
+                    report("ChatCut 工程导入报告", converted.notices.joined(separator: "\n"))
                 } else {
                     guard extensionName == "ccproj" || extensionName == "json" else { throw EditError.unsupportedProject }
                     let legacy = try await Task.detached { try LegacyEdit.load(source) }.value

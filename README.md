@@ -4,10 +4,10 @@
 
 ## 从源码快速开始
 
-需要 macOS 15 或更新版和 Xcode 26 或更新版。你可以直接用 Xcode 打开 `WinureChatCut.xcodeproj` 按 `⌘R` 运行调试，或在项目根目录执行命令行构建：
+需要 Apple Silicon Mac、macOS 15 或更新版和 Xcode 26 或更新版。你可以直接用 Xcode 打开 `WinureChatCut.xcodeproj` 按 `⌘R` 运行调试，或在项目根目录执行命令行构建：
 
 ```bash
-# 构建通用二进制发布包（调用 xcodebuild）
+# 构建 Apple Silicon 发布包（调用 xcodebuild）
 bash build.sh
 open build/WinureChatCut.app
 ```
@@ -16,15 +16,19 @@ Whisper 离线转写模型（约 574 MB）不随应用包分发，以保持安�
 
 ## 使用
 
-打开 `build/WinureChatCut.app`（macOS 15 或更新版）。同一个应用包包含 `arm64` 和 `x86_64`。
+在运行 macOS 15 或更新版的 Apple Silicon Mac 上打开 `build/WinureChatCut.app`。
 
 1. 启动后，在「我的工程」新建、搜索及管理本机工程。「导入工程…」可将 WinureChatCut 工程或原版 OpenChatCut 工程加入工程库。「打开工程…」可直接打开外部 `.winurecut`。进入编辑器后，从工具栏导入视频、音频或图片。
 2. 在底部时间线选中片段，用「片段属性」设置轨道、位置、源素材入点和出点。正数为视频轨，较大的轨号在上层；负数为音频轨。省略位置时，素材在同一轨道内顺序追加。
 3. 可水平拖动片段并向剪切点吸附。播放头位于片段中间时可以切分，相邻视频片段可以叠化。片段操作提供本轨波纹删除与素材重链。片段支持音量、透明度、淡入淡出和从起点到终点的缩放动画。
 4. 可导入 SRT、自行编辑字幕，或按选中片段进行普通话/英语转写。转写可选择 Whisper 或 Apple 本机语音识别；Whisper 需要安装模型，Apple 语音识别需要系统授权和受支持的本机语言模型。
-5. 用 ⌘S 保存工程。新工程采用 `.winurecut` 文件包。导出支持带字幕的 1080p/30 MP4、混音 M4A、SRT，以及基础 FCPXML 剪切和素材引用。素材使用本机文件路径，移动工程时需确保媒体仍可访问。
+5. 用 ⌘S 保存工程。新工程采用 `.winurecut` 文件包。导出支持 MP4、带透明通道的 ProRes 4444 MOV、混音 M4A、SRT，以及基础 FCPXML 剪切和素材引用。视频可选工程分辨率或本地 4K（保持画幅与帧率，长边 3840 像素）。「MOV（透明字幕动画）」只渲染字幕动画叠层，可用于其他剪辑软件。素材使用本机文件路径，移动工程时需确保媒体仍可访问。
 
 原版工程导入支持 `openchatcut-project@1` 和 `@2`，恢复包内媒体并导入活动时间线的音视频位置和可表示的基础属性。导入报告会列出跳过或简化的内容。媒体存放在用户的 Application Support 目录下。FCPXML 输出只包含轨道位置、剪切范围和本地素材引用，字幕及特效请用 MP4/SRT 交付。
+
+移动素材后，可从媒体库右键选择「重新链接媒体…」。替换会同步到素材库和同一工程的所有时间线，保留片段 ID、剪切范围和时间线位置，并支持撤销。「导出」支持将整条时间线或指定区间导出为 MP4、MOV 或 M4A。选择「仅导出指定的音视频区间」后可以输入起止秒数，或使用当前选中片段的范围。SRT 和 FCPXML 导出整条时间线。
+
+使用外部服务生成或处理媒体后，可通过「导入 → 从媒体链接导入…」粘贴 HTTPS 文件直链。Winure 会下载视频、音频或图片并加入媒体库，也可立即追加到当前时间线。素材存为本地文件，后续剪辑和导出无需重新连接原服务。单个文件最大 2 GB。需要浏览器登录的分享页请先在相应服务下载文件，再从本地导入。
 
 ## 编辑助手和 MCP
 
@@ -78,9 +82,9 @@ codesign --verify --deep --strict 'build/WinureChatCut.app'
 
 ### 从 Xcode 打包 DMG
 
-选择 **WinureChatCut** Scheme 和 **Any Mac** 目标，点击 **Product → Archive**。Xcode 归档 Release 后自动生成 `dist/WinureChatCut-<版本>.dmg`。打开 DMG 后，将应用拖进 Applications。
+选择 **WinureChatCut** Scheme 和 **Any Mac** 目标，点击 **Product → Archive**。Xcode 归档 Release 后自动生成 `dist/WinureChatCut-<版本>-arm64.dmg`。打开 DMG 后，将应用拖进 Applications。
 
-DMG 包含 Intel 和 Apple Silicon 通用应用及 Whisper 引擎。归档会跳过本地 Whisper 模型；用户可在转录设置中导入已下载的 GGML `.bin`。使用下方步骤构建带模型的本地应用。默认的临时签名适合本地测试；公开下载版可使用 Developer ID 签名与 Apple 公证。
+DMG 包含 Apple Silicon（arm64）应用及 Whisper 引擎。用户可在转录设置中导入已下载的 GGML `.bin` 模型。默认的临时签名适合本地测试；公开下载版可使用 Developer ID 签名与 Apple 公证。
 
 ### 安装离线 Whisper 模型
 
