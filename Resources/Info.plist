@@ -6,7 +6,6 @@
   <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
   <key>CFBundleName</key><string>WinureChatCut</string>
   <key>CFBundleDisplayName</key><string>WinureChatCut</string>
-  <key>CFBundleIconFile</key><string>WinureChatCut.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
   <key>CFBundleShortVersionString</key><string>1.0.0</string>

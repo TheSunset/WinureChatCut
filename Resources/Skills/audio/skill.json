@@ -1,0 +1,12 @@
+{
+  "surfaces": [
+    "builtin",
+    "codex-acp",
+    "claude-acp",
+    "codex-external",
+    "external"
+  ],
+  "descriptions": {
+    "builtin": "Audio generation, stem separation, re-voicing, and speech cleanup (配音/旁白/分轨/音轨分离/提取人声/去配乐/换配乐/换音色/改语气/校口音/说错词改录音/改口误/克隆声音/音乐/配乐/歌曲/音效/降噪): TTS, Seed Audio 1.5 (multimodal voice/V2A, stem separation, re-voice, restyle, fix misspoken words), music/songs, SFX, and native AI Voice Isolation. Custom EQ/DSP code uses audio-processing-gen; video dubbing uses video-translation; mouth changes require lipsync."
+  }
+}

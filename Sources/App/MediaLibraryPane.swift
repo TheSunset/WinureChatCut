@@ -20,6 +20,36 @@ final class MediaDragSession {
     var activeClip: Clip?
 }
 
+@MainActor
+private final class MediaMarqueeBoxModel: ObservableObject {
+    @Published var rect: CGRect?
+}
+
+private struct MediaMarqueeSelectionBox: View {
+    @ObservedObject var model: MediaMarqueeBoxModel
+
+    var body: some View {
+        if let rect = model.rect {
+            RoundedRectangle(cornerRadius: 4)
+                .fill(StudioPalette.accent.opacity(0.18))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(StudioPalette.accent.opacity(0.9), lineWidth: 1.2)
+                )
+                .frame(width: rect.width, height: rect.height)
+                .offset(x: rect.minX, y: rect.minY)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct MediaItemFramesKey: PreferenceKey {
+    static var defaultValue: [Clip.ID: CGRect] { [:] }
+    static func reduce(value: inout [Clip.ID: CGRect], nextValue: () -> [Clip.ID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
 struct MediaLibraryPane: View {
     private enum Sort: String, CaseIterable {
         case recent = "最近导入", name = "名称", duration = "时长"
@@ -36,6 +66,7 @@ struct MediaLibraryPane: View {
     var usage: [URL: Int]
     var project: UUID
     @Binding var activeBin: MediaBin.ID?
+    @Binding var selection: Set<Clip.ID>
     var importFiles: () -> Void
     var importDropped: ([URL]) -> Void
     var preview: (Clip) -> Void
@@ -44,23 +75,39 @@ struct MediaLibraryPane: View {
     var rename: (Clip.ID, String) -> Void
     var relink: (Clip) -> Void
     var remove: (Clip.ID) -> Void
+    var requestRemove: ([Clip.ID]) -> Void = { _ in }
     var saveBin: (MediaBin) -> Void
     var removeBin: (MediaBin.ID) -> Void
     var moveToBin: (Clip.ID, MediaBin.ID?) -> Void
     @State private var query = ""
     @State private var grid = true
     @State private var onlyUnused = false
+    @State private var mediaTypeFilter = "all" // "all", "video", "audio"
     @State private var sort: Sort = .recent
-    @State private var selection: Clip.ID?
+    @State private var anchorSelection: Clip.ID?
+    @State private var itemFrames: [Clip.ID: CGRect] = [:]
+    @StateObject private var marqueeBox = MediaMarqueeBoxModel()
+    @State private var marqueeStart: CGPoint?
+    @State private var marqueePreview: Set<Clip.ID>?
+    @State private var marqueeInitial: Set<Clip.ID> = []
     @State private var nameEdit: NameEdit?
     @State private var name = ""
     @State private var filesOver = false
+
+    private let mediaSpace = "media-library-content"
+    private var activeSelection: Set<Clip.ID> { marqueePreview ?? selection }
 
     private var visibleMedia: [Clip] {
         let filter = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let ids = bins.first { $0.id == activeBin }?.items
         let results = media.filter { source in
-            (ids?.contains(source.id) ?? true)
+            let typeOK: Bool = switch mediaTypeFilter {
+            case "video": source.audioOnly != true
+            case "audio": source.audioOnly == true
+            default: true
+            }
+            return (ids?.contains(source.id) ?? true)
+                && typeOK
                 && (!onlyUnused || usage[source.url.standardizedFileURL, default: 0] == 0)
                 && (filter.isEmpty || source.name.localizedStandardContains(filter)
                     || source.url.lastPathComponent.localizedStandardContains(filter))
@@ -74,63 +121,134 @@ struct MediaLibraryPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                HStack(spacing: 5) {
-                    Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
-                    TextField("搜索素材…", text: $query).textFieldStyle(.plain).font(.callout)
-                }
-                .padding(.horizontal, 8).padding(.vertical, 5)
-                .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(StudioPalette.border))
-
-                Button(action: importFiles) {
-                    Label("导入", systemImage: "plus")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(StudioPalette.accent)
-                .controlSize(.small)
-                .help("导入本地视频、音频或图片")
-
-                Menu("素材选项", systemImage: "ellipsis.circle") {
-                    Button("新建素材箱", systemImage: "folder.badge.plus") {
-                        editName("新建素材箱", initial: "") { saveBin(MediaBin(name: $0)) }
-                    }
-                    if let bin = bins.first(where: { $0.id == activeBin }) {
-                        Button("重命名素材箱") {
-                            editName("重命名素材箱", initial: bin.name) { newName in
-                                var updated = bin
-                                updated.name = newName
-                                saveBin(updated)
-                            }
+            // Single clean top toolbar matching ChatCut Media Pool screenshot
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("搜索", text: $query)
+                        .textFieldStyle(.plain)
+                        .font(.callout)
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
-                        Button("移除素材箱") { removeBin(bin.id) }
+                        .buttonStyle(.plain)
                     }
-                    Divider()
-                    Picker("排序", selection: $sort) {
-                        ForEach(Sort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    Toggle("仅显示未上轨素材", isOn: $onlyUnused)
-                }.labelStyle(.iconOnly).fixedSize().menuIndicator(.hidden)
-            }.padding(8)
-
-            HStack(spacing: 8) {
-                Picker("素材箱", selection: $activeBin) {
-                    Text("全部素材 (\(media.count))").tag(nil as MediaBin.ID?)
-                    ForEach(bins) { Label($0.name, systemImage: "folder").tag(Optional($0.id)) }
                 }
-                .labelsHidden()
-                .controlSize(.small)
+                .padding(.horizontal, 9).padding(.vertical, 6)
+                .background(StudioPalette.panel, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(StudioPalette.border, lineWidth: 1))
+
+                HStack(spacing: 10) {
+                    Button(action: importFiles) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 13.5, weight: .regular))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary.opacity(0.82))
+                    .help("导入本地视频、音频或图片")
+
+                    Button {
+                        editName("新建素材箱", initial: "") { saveBin(MediaBin(name: $0)) }
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 13.5, weight: .regular))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary.opacity(0.82))
+                    .help("新建素材文件夹")
+
+                    Button {
+                        grid.toggle()
+                    } label: {
+                        Image(systemName: grid ? "list.bullet" : "square.grid.2x2")
+                            .font(.system(size: 13.5, weight: .regular))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary.opacity(0.82))
+                    .help(grid ? "切换为列表视图" : "切换为网格视图")
+
+                    Menu {
+                        Picker("排序方式", selection: $sort) {
+                            ForEach(Sort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(.primary.opacity(0.82))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("排序方式")
+
+                    Menu {
+                        Picker("素材类型", selection: $mediaTypeFilter) {
+                            Text("全部类型").tag("all")
+                            Text("仅视频 / 图片").tag("video")
+                            Text("仅音频").tag("audio")
+                        }
+                        Divider()
+                        Toggle("仅显示未上轨素材", isOn: $onlyUnused)
+                    } label: {
+                        Image(systemName: (onlyUnused || mediaTypeFilter != "all") ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+                            .font(.system(size: 13.5, weight: .regular))
+                            .foregroundStyle((onlyUnused || mediaTypeFilter != "all") ? StudioPalette.accent : .primary.opacity(0.82))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("筛选素材")
+                }
+            }
+            .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8)
+
+            // Section header: 全部素材 (or breadcrumb when inside a folder)
+            HStack(spacing: 6) {
+                if let currentBin = bins.first(where: { $0.id == activeBin }) {
+                    Button {
+                        activeBin = nil
+                        selection = []
+                    } label: {
+                        Text("全部素材")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text(currentBin.name)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                } else {
+                    Text("全部素材")
+                        .font(.subheadline.weight(.semibold))
+                }
                 Spacer()
-                Button(grid ? "切换列表" : "切换网格", systemImage: grid ? "list.bullet" : "square.grid.2x2") {
-                    grid.toggle()
+                if !selection.isEmpty {
+                    HStack(spacing: 5) {
+                        Text("已选 \(selection.count)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(StudioPalette.accent)
+                        Button {
+                            requestRemove(Array(selection))
+                        } label: {
+                            Image(systemName: "trash").font(.system(size: 11))
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.red.opacity(0.85))
+                        .help("删除选中素材（⌫）")
+                    }
                 }
-                .labelStyle(.iconOnly).buttonStyle(.borderless)
-                .help(grid ? "切换为紧凑列表" : "切换为缩略图卡片")
-            }.padding(.horizontal, 8).padding(.bottom, 7)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
 
-            Divider().overlay(StudioPalette.border)
-
-            if visibleMedia.isEmpty {
+            if visibleMedia.isEmpty && (activeBin != nil || bins.isEmpty || !query.isEmpty) {
                 VStack(spacing: 10) {
                     Image(systemName: "film.stack")
                         .font(.system(size: 30, weight: .light))
@@ -148,34 +266,61 @@ struct MediaLibraryPane: View {
                 .padding()
             } else if grid {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 124), spacing: 9)], spacing: 9) {
-                        ForEach(visibleMedia) { source in
-                            gridCard(source)
+                    ZStack(alignment: .topLeading) {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture { selection = [] }
+                            .gesture(mediaMarqueeGesture)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 12)], spacing: 14) {
+                            if activeBin == nil && query.isEmpty && !onlyUnused && mediaTypeFilter == "all" {
+                                ForEach(bins) { bin in
+                                    folderCollageCard(bin)
+                                }
+                            }
+                            ForEach(visibleMedia) { source in
+                                gridCard(source)
+                            }
                         }
-                    }.padding(9)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        mediaMarqueeOverlay
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 240, alignment: .topLeading)
+                    .coordinateSpace(name: mediaSpace)
+                    .onPreferenceChange(MediaItemFramesKey.self) { itemFrames = $0 }
                 }
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 3) {
-                        ForEach(visibleMedia) { source in
-                            mediaItem(source) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: source.audioOnly == true ? "waveform" : "film")
-                                        .foregroundStyle(source.audioOnly == true ? StudioPalette.audioTrack : StudioPalette.videoTrack)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(source.name).font(.callout).lineLimit(1)
-                                        Text(durationLabel(source.length)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    ZStack(alignment: .topLeading) {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture { selection = [] }
+                            .gesture(mediaMarqueeGesture)
+                        LazyVStack(spacing: 3) {
+                            ForEach(visibleMedia) { source in
+                                mediaItem(source) {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: source.audioOnly == true ? "waveform" : "film")
+                                            .foregroundStyle(source.audioOnly == true ? StudioPalette.audioTrack : StudioPalette.videoTrack)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(source.name).font(.callout).lineLimit(1)
+                                            Text(durationLabel(source.length)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                        }
+                                        Spacer(minLength: 0)
+                                        Button("@ 引用到 AI", systemImage: "at") { mentionInAgent(source) }
+                                            .labelStyle(.iconOnly).buttonStyle(.borderless)
+                                        Button("追加到时间线", systemImage: "plus.circle.fill") { append(source) }
+                                            .labelStyle(.iconOnly).buttonStyle(.borderless)
+                                            .foregroundStyle(StudioPalette.accent)
                                     }
-                                    Spacer(minLength: 0)
-                                    Button("@ 引用到 AI", systemImage: "at") { mentionInAgent(source) }
-                                        .labelStyle(.iconOnly).buttonStyle(.borderless)
-                                    Button("追加到时间线", systemImage: "plus.circle.fill") { append(source) }
-                                        .labelStyle(.iconOnly).buttonStyle(.borderless)
-                                        .foregroundStyle(StudioPalette.accent)
                                 }
                             }
                         }
-                    }.padding(6)
+                        .padding(6)
+                        mediaMarqueeOverlay
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 240, alignment: .topLeading)
+                    .coordinateSpace(name: mediaSpace)
+                    .onPreferenceChange(MediaItemFramesKey.self) { itemFrames = $0 }
                 }
             }
         }
@@ -209,66 +354,121 @@ struct MediaLibraryPane: View {
         }
     }
 
+    @ViewBuilder
+    private func folderPreviewTile(_ clip: Clip) -> some View {
+        if clip.audioOnly == true {
+            MediaAudioWaveformThumbnail(clip: clip)
+        } else {
+            MediaCardThumbnail(url: clip.url, time: clip.start)
+        }
+    }
+
+    private func folderCollageCard(_ bin: MediaBin) -> some View {
+        let items = media.filter { bin.items.contains($0.id) }
+        let previews = Array(items.prefix(3))
+        return Button {
+            activeBin = bin.id
+            selection = []
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 0) {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(StudioPalette.panel)
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(StudioPalette.border, lineWidth: 1))
+                        .frame(width: 44, height: 8)
+                        .offset(x: 0, y: 3)
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(StudioPalette.panel)
+                        if previews.isEmpty {
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 24))
+                                .foregroundStyle(.secondary.opacity(0.55))
+                        } else {
+                            HStack(spacing: 4) {
+                                folderPreviewTile(previews[0])
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                                VStack(spacing: 4) {
+                                    if previews.count > 1 {
+                                        folderPreviewTile(previews[1])
+                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 4).fill(StudioPalette.elevated)
+                                    }
+                                    if previews.count > 2 {
+                                        folderPreviewTile(previews[2])
+                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 4).fill(StudioPalette.elevated)
+                                    }
+                                }
+                                .frame(width: 42)
+                            }
+                            .padding(5)
+                        }
+                    }
+                    .frame(height: 76)
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(StudioPalette.border, lineWidth: 1))
+                }
+
+                Text(bin.name)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("打开素材箱") { activeBin = bin.id }
+            Button("重命名素材箱…") {
+                editName("重命名素材箱", initial: bin.name) { newName in
+                    var updated = bin
+                    updated.name = newName
+                    saveBin(updated)
+                }
+            }
+            Divider()
+            Button("移除素材箱", role: .destructive) { removeBin(bin.id) }
+        }
+    }
+
     private func gridCard(_ source: Clip) -> some View {
-        let usedCount = usage[source.url.standardizedFileURL, default: 0]
-        return mediaItem(source) {
+        let selected = activeSelection.contains(source.id)
+        return mediaItem(source, frameless: true) {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(Color.black.opacity(0.45))
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(StudioPalette.panel)
                     if source.audioOnly == true {
-                        Image(systemName: "music.note")
-                            .font(.system(size: 24, weight: .medium))
-                            .foregroundStyle(StudioPalette.audioTrack)
+                        MediaAudioWaveformThumbnail(clip: source)
                     } else {
                         MediaCardThumbnail(url: source.url, time: source.start)
                     }
                 }
-                .frame(height: 76)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(alignment: .topLeading) {
-                    if usedCount > 0 {
-                        Text("已用×\(usedCount)")
-                            .font(.system(size: 9, weight: .semibold))
-                            .padding(.horizontal, 5).padding(.vertical, 2)
-                            .background(StudioPalette.accent.opacity(0.88), in: Capsule())
-                            .foregroundStyle(.black)
-                            .padding(4)
-                    }
-                }
+                .frame(height: 80)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(selected ? StudioPalette.accent : StudioPalette.border, lineWidth: selected ? 2 : 1)
+                )
                 .overlay(alignment: .bottomTrailing) {
                     Text(durationClock(source.length))
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 4))
-                        .foregroundStyle(.white)
-                        .padding(4)
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(StudioPalette.panel.opacity(0.92), in: RoundedRectangle(cornerRadius: 4))
+                        .foregroundStyle(.primary)
+                        .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+                        .padding(5)
                 }
 
-                HStack(spacing: 4) {
-                    Text(source.name)
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Button {
-                        mentionInAgent(source)
-                    } label: {
-                        Image(systemName: "at").font(.system(size: 10, weight: .semibold))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("引用到 AI 对话")
-
-                    Button {
-                        append(source)
-                    } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(StudioPalette.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .help("追加到时间线")
-                }
+                Text(source.name)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
             }
         }
     }
@@ -284,37 +484,39 @@ struct MediaLibraryPane: View {
         return String(format: "%.1f 秒", seconds)
     }
 
-    private func mediaItem<Label: View>(_ source: Clip, @ViewBuilder label: () -> Label) -> some View {
-        let selected = selection == source.id
+    private func mediaItem<Label: View>(_ source: Clip, frameless: Bool = false, @ViewBuilder label: () -> Label) -> some View {
+        let selected = activeSelection.contains(source.id)
+        let batchTargets = selected && activeSelection.count > 1 ? Array(activeSelection) : [source.id]
         return label()
-            .padding(6)
+            .padding(frameless ? 0 : 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                selected ? StudioPalette.accent.opacity(0.16) : StudioPalette.elevated,
+                frameless ? Color.clear : (selected ? StudioPalette.accent.opacity(0.16) : StudioPalette.elevated),
                 in: RoundedRectangle(cornerRadius: 8)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(selected ? StudioPalette.accent : StudioPalette.border, lineWidth: selected ? 1.5 : 1)
+                    .strokeBorder(frameless ? Color.clear : (selected ? StudioPalette.accent : StudioPalette.border), lineWidth: selected ? 1.5 : 1)
+            )
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(key: MediaItemFramesKey.self, value: [source.id: geo.frame(in: .named(mediaSpace))])
+                }
             )
             .contentShape(Rectangle())
-            .onTapGesture(count: 2) { selection = source.id; preview(source) }
-            .onTapGesture { selection = source.id }
+            .onTapGesture(count: 2) {
+                selection = [source.id]
+                anchorSelection = source.id
+                preview(source)
+            }
+            .onTapGesture { handleItemClick(source.id) }
             .onDrag {
                 MediaDragSession.shared.activeProject = project
                 MediaDragSession.shared.activeClip = source
-                let drag = MediaDrag(project: project, source: source.id)
-                let provider = NSItemProvider()
-                if let data = try? JSONEncoder().encode(drag) {
-                    provider.registerDataRepresentation(forTypeIdentifier: MediaDrag.utType.identifier, visibility: .ownProcess) { completion in
-                        completion(data, nil)
-                        return nil
-                    }
-                }
-                return provider
+                return Self.makeDragProvider(for: MediaDrag(project: project, source: source.id))
             }
             .accessibilityAction(named: Text("预览素材")) { preview(source) }
-            .help("\(source.name)（双击打入出点预览，拖入时间线上轨）")
+            .help("\(source.name)（单击选中，⌘/⇧ 多选，⌫ 删除，双击预览，拖入时间线上轨）")
             .contextMenu {
                 Button("源预览与截取入出点…", systemImage: "play.rectangle") { preview(source) }
                 Button("追加到时间线", systemImage: "plus.circle") { append(source) }
@@ -322,19 +524,138 @@ struct MediaLibraryPane: View {
                 Divider()
                 Button("重命名…") { editName("重命名素材", initial: source.name) { rename(source.id, $0) } }
                 Menu("移动到素材箱") {
-                    Button("移出素材箱") { moveToBin(source.id, nil) }
-                    ForEach(bins) { bin in Button(bin.name) { moveToBin(source.id, bin.id) } }
+                    Button("移出素材箱") {
+                        for id in batchTargets { moveToBin(id, nil) }
+                    }
+                    ForEach(bins) { bin in
+                        Button(bin.name) {
+                            for id in batchTargets { moveToBin(id, bin.id) }
+                        }
+                    }
                 }
                 Button("重新链接媒体…") { relink(source) }
                 Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([source.originalURL ?? source.url]) }
                 Divider()
-                Button("从素材库移除", role: .destructive) { remove(source.id) }
+                Button(batchTargets.count > 1 ? "从素材库移除（\(batchTargets.count) 项）（⌫）" : "从素材库移除（⌫）",
+                       role: .destructive) {
+                    requestRemove(batchTargets)
+                }
             }
+    }
+
+    private func handleItemClick(_ id: Clip.ID) {
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.shift), let anchor = anchorSelection,
+           let startIdx = visibleMedia.firstIndex(where: { $0.id == anchor }),
+           let endIdx = visibleMedia.firstIndex(where: { $0.id == id }) {
+            let range = min(startIdx, endIdx)...max(startIdx, endIdx)
+            let rangeIDs = Set(visibleMedia[range].map(\.id))
+            if flags.contains(.command) {
+                selection.formUnion(rangeIDs)
+            } else {
+                selection = rangeIDs
+            }
+        } else if flags.contains(.command) {
+            if selection.contains(id) { selection.remove(id) }
+            else { selection.insert(id) }
+            anchorSelection = id
+        } else {
+            selection = [id]
+            anchorSelection = id
+        }
+    }
+
+    private var mediaMarqueeGesture: some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .named(mediaSpace))
+            .onChanged { value in
+                if marqueeStart == nil {
+                    marqueeStart = value.startLocation
+                    let additive = NSEvent.modifierFlags.contains(.shift) || NSEvent.modifierFlags.contains(.command)
+                    marqueeInitial = additive ? selection : []
+                }
+                let start = marqueeStart ?? value.startLocation
+                let current = value.location
+                let rect = CGRect(
+                    x: min(start.x, current.x),
+                    y: min(start.y, current.y),
+                    width: abs(current.x - start.x),
+                    height: abs(current.y - start.y)
+                )
+                let visibleRect = (rect.width >= 3 || rect.height >= 3) ? rect : nil
+                marqueeBox.rect = visibleRect
+                var hit = marqueeInitial
+                if let visibleRect {
+                    for (id, frame) in itemFrames where visibleRect.intersects(frame) {
+                        hit.insert(id)
+                    }
+                }
+                if marqueePreview != hit {
+                    marqueePreview = hit
+                }
+            }
+            .onEnded { _ in
+                let finalSelection = marqueePreview
+                marqueeBox.rect = nil
+                marqueeStart = nil
+                marqueePreview = nil
+                marqueeInitial = []
+                if let finalSelection {
+                    selection = finalSelection
+                }
+            }
+    }
+
+    private var mediaMarqueeOverlay: some View {
+        MediaMarqueeSelectionBox(model: marqueeBox)
+    }
+
+    private nonisolated static func makeDragProvider(for drag: MediaDrag) -> NSItemProvider {
+        guard let data = try? JSONEncoder().encode(drag) else { return NSItemProvider() }
+        return NSItemProvider(item: data as NSData, typeIdentifier: MediaDrag.utType.identifier)
     }
 
     private func editName(_ title: String, initial: String, save: @escaping (String) -> Void) {
         name = initial
         nameEdit = NameEdit(title: title, save: save)
+    }
+}
+
+private struct MediaAudioWaveformThumbnail: View {
+    let clip: Clip
+    @State private var peaks: [Float] = []
+
+    var body: some View {
+        ZStack {
+            StudioPalette.elevated.opacity(0.45)
+            if peaks.isEmpty {
+                Image(systemName: "waveform")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(Color(red: 0.38, green: 0.63, blue: 0.43).opacity(0.75))
+            } else {
+                Canvas { ctx, size in
+                    let count = min(peaks.count, max(24, Int(size.width / 2.0)))
+                    guard count > 0 else { return }
+                    let step = max(1, peaks.count / count)
+                    let colW = size.width / CGFloat(count)
+                    let barWidth = max(1.2, colW - 0.5)
+                    let maxH = size.height - 10
+                    for i in 0..<count {
+                        let sampleIdx = min(peaks.count - 1, i * step)
+                        let amp = max(0.05, min(1.0, CGFloat(peaks[sampleIdx])))
+                        let h = max(2, amp * maxH)
+                        let x = CGFloat(i) * colW
+                        let y = size.height - h
+                        let rect = CGRect(x: x, y: y, width: barWidth, height: h)
+                        ctx.fill(Path(rect), with: .color(Color(red: 0.39, green: 0.64, blue: 0.44)))
+                    }
+                }
+            }
+        }
+        .task(id: AudioWaveform.Key(url: clip.url, start: clip.start, end: clip.end)) {
+            let key = AudioWaveform.Key(url: clip.url, start: clip.start, end: clip.end)
+            let result = await AudioWaveform.shared.peaks(for: key)
+            if !Task.isCancelled { peaks = result }
+        }
     }
 }
 

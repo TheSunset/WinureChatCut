@@ -4,6 +4,45 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
+private final class MarqueeBoxModel: ObservableObject {
+    @Published var rect: CGRect?
+}
+
+private struct MarqueeSelectionBox: View {
+    @ObservedObject var model: MarqueeBoxModel
+
+    var body: some View {
+        if let rect = model.rect {
+            RoundedRectangle(cornerRadius: 3)
+                .fill(StudioPalette.accent.opacity(0.18))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 3)
+                        .strokeBorder(StudioPalette.accent.opacity(0.9), lineWidth: 1.2)
+                )
+                .frame(width: rect.width, height: rect.height)
+                .offset(x: rect.minX, y: rect.minY)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct CaptionChipLabel: View, Equatable {
+    let text: String
+    let width: CGFloat
+    let height: CGFloat
+    let selected: Bool
+
+    var body: some View {
+        Text(text).font(.caption2.weight(.medium)).lineLimit(1)
+            .padding(.horizontal, 6)
+            .frame(width: width, height: height, alignment: .leading)
+            .background(StudioPalette.captionTrack.opacity(selected ? 0.34 : 0.22), in: RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(
+                selected ? StudioPalette.captionTrack : StudioPalette.captionTrack.opacity(0.42), lineWidth: selected ? 2 : 1))
+    }
+}
+
+@MainActor
 private final class TimelineEventBridge: ObservableObject {
     var onKeyDown: ((NSEvent) -> Bool)?
     var onScrollWheel: ((NSEvent) -> Bool)?
@@ -41,24 +80,28 @@ struct TrackStrip: View {
     var clips: [Clip]
     var selection: Set<Clip.ID>
     var captions: [Caption]
-    var selectedCaption: Caption.ID?
+    var selectedCaptions: Set<Caption.ID>
     @Binding var captionsVisible: Bool
     var fps: Int = 30
     var markers: [TimelineMarker] = []
     var addMarker: () -> Void = {}
     var deleteMarker: (TimelineMarker.ID) -> Void = { _ in }
     @Binding var rippleAllTracks: Bool
+    @Binding var mainTrackMagnet: Bool
     @Binding var linkedSelection: Bool
     @Binding var autoSplitVideoAudio: Bool
     var playbackRate: Double = 1.0
     var setPlaybackRate: (Double) -> Void = { _ in }
     var isRecordingVoiceover: Bool = false
     var toggleVoiceover: () -> Void = {}
-    var selectCaption: (Caption.ID) -> Void
+    var selectCaption: (Caption.ID, Bool) -> Void
     var saveCaption: (Caption) -> Void
     var deleteCaption: (Caption.ID) -> Void
     var addCaption: () -> Void
     var select: (Clip.ID, Bool) -> Void
+    var setSelection: (Set<Clip.ID>, Set<Caption.ID>) -> Void = { _, _ in }
+    var handlePriorityDelete: () -> Bool = { false }
+    var zone: CutRange? = nil
     var commit: (Clip) -> Void
     var currentTime: () -> Double
     var isPlaying: () -> Bool
@@ -79,6 +122,8 @@ struct TrackStrip: View {
     var trackNames: [Int: String]
     var setTrackName: (Int, String) -> Void
     var removeTrack: (Int) -> Void
+    @Binding var selectedTransitionClipID: Clip.ID?
+    var updateClip: (Clip) -> Void = { _ in }
 
     @State private var pointsPerSecond: Double = 48
     @State private var viewportWidth: CGFloat = 720
@@ -90,7 +135,11 @@ struct TrackStrip: View {
     @State private var captionDrag: Caption?
     @State private var renamingTrack: Int?
     @State private var trackName = ""
+    private enum TrimToolMode: String {
+        case select, blade, slip, roll
+    }
     @State private var blade = false
+    @State private var trimMode: TrimToolMode = .select
     @State private var dropLane: Int?
     @State private var dropGhosts: [Clip] = []
     @FocusState private var timelineFocused: Bool
@@ -101,6 +150,18 @@ struct TrackStrip: View {
     @State private var isHoveringTimeline = false
     @State private var pinchBaseScale: Double?
     @State private var showShortcuts = false
+    @StateObject private var marqueeBox = MarqueeBoxModel()
+    @State private var marqueePreviewClips: Set<Clip.ID>?
+    @State private var marqueePreviewCaptions: Set<Caption.ID>?
+    @State private var marqueeSessionStart: CGPoint?
+    @State private var marqueeInitialSelection: Set<Clip.ID> = []
+    @State private var marqueeInitialCaptions: Set<Caption.ID> = []
+    @State private var selectedGap: TimelineGap? = nil
+    @State private var expandedKeyframeClips: Set<Clip.ID> = []
+    @State private var draggingKeyframe: (clipID: Clip.ID, kfID: ClipKeyframe.ID, time: Double)? = nil
+
+    private var activeClipSelection: Set<Clip.ID> { marqueePreviewClips ?? selection }
+    private var activeCaptionSelection: Set<Caption.ID> { marqueePreviewCaptions ?? selectedCaptions }
 
     private let headerWidth: CGFloat = 154
     private let rulerHeight: CGFloat = 30
@@ -189,12 +250,26 @@ struct TrackStrip: View {
             Divider().frame(height: 15)
 
             HStack(spacing: 3) {
-                toolToggle(active: !blade, icon: "cursorarrow", help: "选择工具（V）") {
+                toolToggle(active: !blade && trimMode == .select, icon: "cursorarrow", help: "选择工具（V）") {
                     blade = false
+                    trimMode = .select
                     timelineFocused = true
                 }
                 toolToggle(active: blade, icon: "scissors", help: "刀片切分工具（C）") {
                     blade = true
+                    trimMode = .blade
+                    timelineFocused = true
+                }
+                toolToggle(active: !blade && trimMode == .slip, icon: "arrow.left.and.right.square",
+                           help: "滑移修剪 Slip（Y）：拖动片段只滑移源素材入出点，不改变时间轴位置") {
+                    blade = false
+                    trimMode = .slip
+                    timelineFocused = true
+                }
+                toolToggle(active: !blade && trimMode == .roll, icon: "arrow.left.and.right.line.vertical.and.arrow.left.and.right",
+                           help: "卷动修剪 Roll（N）：拖动切点接缝同时修剪相邻两段") {
+                    blade = false
+                    trimMode = .roll
                     timelineFocused = true
                 }
             }
@@ -218,6 +293,11 @@ struct TrackStrip: View {
             toolToggle(active: rippleAllTracks, icon: "arrow.left.to.line.compact",
                        help: rippleAllTracks ? "全轨联动波纹已开启" : "单轨波纹模式") {
                 rippleAllTracks.toggle()
+            }
+
+            toolToggle(active: mainTrackMagnet, icon: "magnet",
+                       help: mainTrackMagnet ? "主轨磁吸已开启（删除/移动主轨片段自动闭合空隙）" : "主轨磁吸已关闭（自由定位模式）") {
+                mainTrackMagnet.toggle()
             }
 
             toolToggle(active: snap, icon: "scope", help: snap ? "磁吸对齐已开启（S）" : "磁吸对齐已关闭（S）") {
@@ -282,12 +362,27 @@ struct TrackStrip: View {
                 Button("复制（⌘C）") { command(.copy) }.disabled(selection.isEmpty)
                 Button("剪切（⌘X）") { command(.cut) }.disabled(selection.isEmpty)
                 Button("粘贴覆盖（⌘V）") { command(.paste) }
+                Button("插入粘贴（⌘⇧V）") { command(.pasteInsert) }
+                Button("粘贴属性与效果（⌘⌥V）") { command(.pasteEffects) }.disabled(selection.isEmpty)
                 Button("复制到末尾（⌘D）") { command(.duplicate) }.disabled(selection.isEmpty)
                 Divider()
+                Button("全部轨道切分（⌘⇧B）") { command(.splitAll) }.disabled(clips.isEmpty)
+                Button("启用 / 禁用选中片段（D）") { command(.toggleEnabled) }.disabled(selection.isEmpty)
+                Button("链接 / 取消链接片段（⌘⌥L）") { command(.toggleLink) }.disabled(selection.isEmpty)
+                Divider()
+                Button("选择播放头后所有片段（A）") { command(.selectAfter(trackOnly: false)) }.disabled(clips.isEmpty)
+                Button("选择播放头前所有片段（⇧A）") { command(.selectBefore(trackOnly: false)) }.disabled(clips.isEmpty)
+                Menu("入出点区间（I / O）") {
+                    Button("在播放头设入点（I）") { command(.setZoneIn) }
+                    Button("在播放头设出点（O）") { command(.setZoneOut) }
+                    Button("选中片段设为区间（X）") { command(.setZoneFromSelection) }.disabled(selection.isEmpty)
+                    Button("清除入出点区间（⌥X）") { command(.clearZone) }.disabled(zone == nil)
+                }
+                Divider()
                 Button("删除并留空（⌫）", role: .destructive) { command(.delete) }
-                    .disabled(selection.isEmpty && selectedCaption == nil)
+                    .disabled(selection.isEmpty && selectedCaptions.isEmpty && zone == nil)
                 Button(rippleAllTracks ? "全轨波纹删除（⇧⌫）" : "本轨波纹删除（⇧⌫）") { command(.rippleDelete) }
-                    .disabled(selection.isEmpty)
+                    .disabled(selection.isEmpty && zone == nil)
             }
             .labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize()
 
@@ -357,6 +452,8 @@ struct TrackStrip: View {
                         }
                         .frame(width: contentWidth)
                         .coordinateSpace(name: dragSpace)
+                        .overlay(alignment: .topLeading) { zoneOverlay }
+                        .overlay(alignment: .topLeading) { marqueeOverlay }
                         .overlay(alignment: .topLeading) { playhead }
                     }
                     .background { timeGrid }
@@ -619,6 +716,26 @@ struct TrackStrip: View {
             }
         }
 
+        if flags == [.command, .shift] {
+            switch chars {
+            case "b", "k": command(.splitAll); return true
+            case "v": command(.pasteInsert); return true
+            default: break
+            }
+        }
+
+        if flags == [.command, .option] {
+            switch chars {
+            case "v":
+                guard !selection.isEmpty else { return false }
+                command(.pasteEffects); return true
+            case "l":
+                guard !selection.isEmpty else { return false }
+                command(.toggleLink); return true
+            default: break
+            }
+        }
+
         if flags.contains(.command) {
             guard flags == .command else { return false }
             switch chars {
@@ -637,6 +754,8 @@ struct TrackStrip: View {
             case "a":
                 guard !clips.isEmpty else { return false }
                 command(.selectAll); return true
+            case "i":
+                command(.toggleInspector); return true
             case "=", "+":
                 zoom(to: pointsPerSecond * 1.35); return true
             case "-":
@@ -648,8 +767,19 @@ struct TrackStrip: View {
         }
 
         if code == 51 || code == 117 {
-            guard !selection.isEmpty || selectedCaption != nil else { return false }
-            command(flags == .shift && selectedCaption == nil ? .rippleDelete : .delete)
+            if flags.isEmpty, handlePriorityDelete() { return true }
+            if let trID = selectedTransitionClipID {
+                selectedTransitionClipID = nil
+                command(.removeTransition(trID))
+                return true
+            }
+            if let gap = selectedGap {
+                selectedGap = nil
+                command(.deleteGap(gap))
+                return true
+            }
+            guard !selection.isEmpty || !selectedCaptions.isEmpty || zone != nil else { return false }
+            command(flags == .shift && selectedCaptions.isEmpty ? .rippleDelete : .delete)
             return true
         }
 
@@ -660,15 +790,50 @@ struct TrackStrip: View {
             command(flags.contains(.option) ? .nudge(step) : .step(step))
             return true
         }
-        if code == 126 && flags.isEmpty { jumpToEdit(forward: false); return true }
-        if code == 125 && flags.isEmpty { jumpToEdit(forward: true); return true }
+        if code == 126 {
+            if flags == .option {
+                guard !selection.isEmpty else { return false }
+                command(.moveTrack(1))
+                return true
+            }
+            if flags.isEmpty { jumpToEdit(forward: false); return true }
+        }
+        if code == 125 {
+            if flags == .option {
+                guard !selection.isEmpty else { return false }
+                command(.moveTrack(-1))
+                return true
+            }
+            if flags.isEmpty { jumpToEdit(forward: true); return true }
+        }
 
         if code == 115 && flags.isEmpty { seek(0); reveal(0); return true }
         if code == 119 && flags.isEmpty { seek(duration); reveal(duration); return true }
 
-        if flags == .shift && chars == "z" {
-            fitToWindow()
+        if flags == .option {
+            switch chars {
+            case "x": command(.clearZone); return true
+            case "m": command(.jumpMarker(forward: false)); return true
+            default: return false
+            }
+        }
+        if flags == .control && chars == "m" {
+            command(.deleteMarkerAtPlayhead)
             return true
+        }
+        if flags == .shift {
+            switch chars {
+            case "z": fitToWindow(); return true
+            case "v":
+                guard !selection.isEmpty else { return false }
+                command(.toggleEnabled); return true
+            case "a":
+                guard !clips.isEmpty else { return false }
+                command(.selectBefore(trackOnly: false)); return true
+            case "m":
+                command(.jumpMarker(forward: true)); return true
+            default: return false
+            }
         }
 
         guard flags.isEmpty else { return false }
@@ -679,13 +844,27 @@ struct TrackStrip: View {
         }
         if code == 53 {
             blade = false
+            selectedGap = nil
             command(.deselect)
             return true
         }
         switch chars {
-        case "v": blade = false; return true
-        case "c", "b": blade = true; return true
-        case "s", "n": snap.toggle(); return true
+        case "v": blade = false; trimMode = .select; return true
+        case "c", "b": blade = true; trimMode = .blade; return true
+        case "y": blade = false; trimMode = .slip; return true
+        case "n": blade = false; trimMode = .roll; return true
+        case "d":
+            guard !selection.isEmpty else { return false }
+            command(.toggleEnabled); return true
+        case "a":
+            guard !clips.isEmpty else { return false }
+            command(.selectAfter(trackOnly: false)); return true
+        case "i": command(.setZoneIn); return true
+        case "o": command(.setZoneOut); return true
+        case "x":
+            guard !selection.isEmpty else { return false }
+            command(.setZoneFromSelection); return true
+        case "s": snap.toggle(); return true
         case "t": addCaption(); return true
         case "m": addMarker(); return true
         case "q": command(.rippleTrimStart); return true
@@ -715,21 +894,22 @@ struct TrackStrip: View {
             }
             Divider().overlay(StudioPalette.border)
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                shortcutRow("时间轴空白处拖拽", "框选多轨片段（按住 ⇧/⌘ 叠加）")
                 shortcutRow("⌘/⌥ + 滚轮 / 双指捏合", "平滑缩放时间轴")
-                shortcutRow("底部双圆点滚动条", "拖滑块平移 / 拖两端圆点缩放")
-                shortcutRow("Space / K", "播放 / 暂停")
-                shortcutRow("J / L", "回退 / 正常及倍速播放（1x–2x）")
-                shortcutRow("⌫ / ⇧⌫", "删除选中片段或字幕 / 波纹删除")
-                shortcutRow("⌘B / ⌘K", "在播放头切分（音视频联动同步切）")
-                shortcutRow("Q / W", "波纹裁切播放头前 / 播放头后")
-                shortcutRow("⌃⇧S", "手动分离选中视频的音频到 A1")
-                shortcutRow("V / C / T / M", "选择 / 刀片 / 加字幕 / 打标记")
-                shortcutRow("← / → / ↑ / ↓", "逐帧步进（⇧5帧 ⌥微移）/ 跳剪辑点")
+                shortcutRow("Space / K · J / L", "播放暂停 / 回退与 1x–2x 倍速")
+                shortcutRow("⌫ / ⇧⌫", "删除素材·区间·片段 / 波纹删除")
+                shortcutRow("⌘B / ⌘⇧B", "播放头切分 / 全部轨道同时切分")
+                shortcutRow("⌘V / ⌘⇧V / ⌘⌥V", "覆盖粘贴 / 插入粘贴 / 粘贴属性效果")
+                shortcutRow("D / ⇧V · ⌘⌥L", "启用禁用片段 / 链接或取消链接")
+                shortcutRow("A / ⇧A · I / O / ⌥X", "选播放头前后片段 / 入出点区间与清除")
+                shortcutRow("Q / W · ⌃⇧S · ⌘I", "波纹裁切头尾 / 分离音频 / 检视器")
+                shortcutRow("V / C / T / M", "选择 / 刀片 / 加字幕 / 打标记（⇧M/⌥M跳转）")
+                shortcutRow("← → / ↑ ↓ / ⌥↑ ⌥↓", "步进微移 / 跳剪辑点 / 片段上下移轨")
                 shortcutRow("⌘= / ⌘- / ⌘0 / ⇧Z", "放大 / 缩小 / 缩放适合窗口")
             }
         }
         .padding(14)
-        .frame(width: 380)
+        .frame(width: 430)
         .background(StudioPalette.panel)
         .preferredColorScheme(.dark)
     }
@@ -747,6 +927,17 @@ struct TrackStrip: View {
 
     // MARK: - Captions & Tracks
 
+    private var visibleCaptions: [Caption] {
+        let scale = max(0.02, pointsPerSecond)
+        let visStart = max(0, Double(horizontalOffset) / scale - 4.0)
+        let visEnd = (Double(horizontalOffset) + Double(trackViewportWidth)) / scale + 4.0
+        return captions.filter { cap in
+            (cap.end >= visStart && cap.start <= visEnd)
+                || activeCaptionSelection.contains(cap.id)
+                || captionDrag?.id == cap.id
+        }
+    }
+
     private var captionLane: some View {
         ZStack(alignment: .leading) {
             StudioPalette.captionTrack.opacity(0.04).contentShape(Rectangle())
@@ -755,32 +946,33 @@ struct TrackStrip: View {
                     command(.deselect)
                     seek(min(duration, max(0, tap.location.x / pointsPerSecond)))
                 })
-            ForEach(captions) { caption in captionCell(caption) }
+                .simultaneousGesture(marqueeDragGesture)
+            ForEach(visibleCaptions) { caption in captionCell(caption) }
         }
         .frame(width: contentWidth, height: captionHeight)
     }
 
     private func captionCell(_ caption: Caption) -> some View {
         let placed = captionDrag?.id == caption.id ? captionDrag ?? caption : caption
-        let selected = selectedCaption == caption.id
+        let selected = activeCaptionSelection.contains(caption.id)
+        let width = max(14, (placed.end - placed.start) * pointsPerSecond)
         return Button {
             timelineFocused = true
-            selectCaption(caption.id)
+            selectCaption(caption.id, NSEvent.modifierFlags.contains(.command))
         } label: {
-            Text(caption.text).font(.caption2.weight(.medium)).lineLimit(1)
-                .padding(.horizontal, 6)
-                .frame(width: max(14, (placed.end - placed.start) * pointsPerSecond),
-                       height: captionHeight - 6, alignment: .leading)
-                .background(StudioPalette.captionTrack.opacity(selected ? 0.34 : 0.22), in: RoundedRectangle(cornerRadius: 4))
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(
-                    selected ? StudioPalette.captionTrack : StudioPalette.captionTrack.opacity(0.42), lineWidth: selected ? 2 : 1))
+            CaptionChipLabel(text: caption.text, width: width, height: captionHeight - 6, selected: selected)
+                .equatable()
         }
         .buttonStyle(.plain)
         .offset(x: placed.start * pointsPerSecond)
         .help("\(timecode(caption.start))–\(timecode(caption.end)) · \(caption.text)")
         .contextMenu {
-            Button("编辑字幕与样式") { selectCaption(caption.id) }
-            Button("删除字幕", role: .destructive) { deleteCaption(caption.id) }
+            Button("编辑字幕与样式") { selectCaption(caption.id, false) }
+            if selected && activeCaptionSelection.count > 1 {
+                Button("删除选中的 \(activeCaptionSelection.count) 条字幕（⌫）", role: .destructive) { command(.delete) }
+            } else {
+                Button("删除字幕（⌫）", role: .destructive) { deleteCaption(caption.id) }
+            }
         }
         .simultaneousGesture(DragGesture(minimumDistance: 4, coordinateSpace: .named(dragSpace))
             .onChanged { event in
@@ -808,16 +1000,59 @@ struct TrackStrip: View {
 
     private func track(_ lane: Int) -> some View {
         let baseColor = lane > 0 ? StudioPalette.videoTrack : StudioPalette.audioTrack
+        let laneGaps = TimelineEditing.gaps(in: clips.filter { $0.track == lane })
         return ZStack(alignment: .leading) {
             Rectangle().fill(baseColor.opacity(0.055))
                 .contentShape(Rectangle())
                 .gesture(SpatialTapGesture().onEnded { tap in
                     timelineFocused = true
-                    command(.deselect)
-                    seek(min(duration, max(0, tap.location.x / pointsPerSecond)))
+                    let tappedTime = max(0, Double(tap.location.x) / max(0.02, pointsPerSecond))
+                    if let hitGap = laneGaps.first(where: { tappedTime >= $0.start && tappedTime <= $0.end }),
+                       trackStates[lane]?.locked != true {
+                        command(.deselect)
+                        selectedTransitionClipID = nil
+                        selectedGap = hitGap
+                    } else {
+                        selectedGap = nil
+                        selectedTransitionClipID = nil
+                        command(.deselect)
+                        seek(min(duration, tappedTime))
+                    }
                 })
+                .simultaneousGesture(marqueeDragGesture)
+            if let gap = selectedGap, gap.track == lane {
+                let gx = gap.start * pointsPerSecond
+                let gw = max(8, gap.duration * pointsPerSecond)
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(StudioPalette.accent.opacity(0.22))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .strokeBorder(StudioPalette.accent, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    )
+                    .overlay {
+                        if gw >= 44 {
+                            Text("空隙 · ⌫删除")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(width: gw, height: rowHeight - 6)
+                    .offset(x: gx)
+                    .contextMenu {
+                        Button("删除此空隙并前移后续片段（⌫）", role: .destructive) {
+                            selectedGap = nil
+                            command(.deleteGap(gap))
+                        }
+                    }
+            }
             ForEach(clips.filter { $0.track == lane }) { clip in
                 clipCell(clip)
+            }
+            if lane > 0 {
+                ForEach(clips.filter { $0.track == lane && $0.transitionIn != nil && $0.transitionIn != VideoTransitionPreset.none }) { clip in
+                    transitionSeamBlock(for: clip)
+                }
             }
             if let preview, preview.track == lane {
                 let width = max(12, preview.length * pointsPerSecond)
@@ -943,7 +1178,7 @@ struct TrackStrip: View {
 
     private func clipCell(_ clip: Clip) -> some View {
         let width = max(12, clip.length * pointsPerSecond)
-        let isSelected = selection.contains(clip.id)
+        let isSelected = activeClipSelection.contains(clip.id)
         let start = clip.position ?? 0
         let fpsD = Double(safeFPS)
         let showClipWave = showWaveforms && width >= 30 && (clip.track < 0 || (clip.volume ?? 1) > 0.001)
@@ -963,6 +1198,7 @@ struct TrackStrip: View {
             } else {
                 Button {
                     timelineFocused = true
+                    selectedTransitionClipID = nil
                     select(clip.id, NSEvent.modifierFlags.contains(.command))
                 } label: {
                     TimelineClipLabel(clip: clip, thumbnails: showThumbnails && width >= 54 && rowHeight >= 40,
@@ -989,28 +1225,215 @@ struct TrackStrip: View {
                 Button("分离音频到音频轨（⌃⇧S）", systemImage: "rectangle.split.1x2") { detachAudio(clip) }
             }
             if clip.linkGroupID != nil {
-                Button("取消音视频链接", systemImage: "link.badge.plus") { unlinkClip(clip) }
+                Button("取消音视频链接（⌘⌥L）", systemImage: "link.badge.plus") { unlinkClip(clip) }
+            } else if selection.count > 1 && selection.contains(clip.id) {
+                Button("链接选中片段（⌘⌥L）", systemImage: "link") { command(.toggleLink) }
             }
+            Button(clip.isDisabled ? "启用片段（D）" : "禁用片段（D）",
+                   systemImage: clip.isDisabled ? "eye" : "eye.slash") { run(.toggleEnabled, on: clip) }
             Divider()
-            Button("打开属性检视器") { run(.properties, on: clip) }
+            Button("打开属性检视器（⌘I）") { run(.properties, on: clip) }
+            if clip.track > 0 {
+                Button(expandedKeyframeClips.contains(clip.id) ? "收起关键帧托盘" : "展开关键帧托盘",
+                       systemImage: "diamond") {
+                    if expandedKeyframeClips.contains(clip.id) {
+                        expandedKeyframeClips.remove(clip.id)
+                    } else {
+                        expandedKeyframeClips.insert(clip.id)
+                    }
+                }
+                Button("在播放头添加关键帧", systemImage: "plus.diamond") {
+                    addKeyframeAtPlayhead(for: clip)
+                }
+                .disabled(trackStates[clip.track]?.locked == true)
+            }
             Button("复制（⌘C）") { run(.copy, on: clip) }
             Button("剪切（⌘X）") { run(.cut, on: clip) }
+            Button("粘贴属性与效果（⌘⌥V）") { run(.pasteEffects, on: clip) }
             Button("复制到轨道末尾（⌘D）") { run(.duplicate, on: clip) }
+            Button("设为入出点区间（X）") { run(.setZoneFromSelection, on: clip) }
             Divider()
             Button("删除并留空（⌫）", role: .destructive) { run(.delete, on: clip) }
             Button(rippleAllTracks ? "全轨联动波纹删除（⇧⌫）" : "本轨波纹删除（⇧⌫）") {
-                select(clip.id, false)
+                if !selection.contains(clip.id) { select(clip.id, false) }
                 command(.rippleDelete)
             }.disabled(trackStates[clip.track]?.locked == true)
+        }
+        .overlay {
+            if clip.isDisabled {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(Color.black.opacity(0.42))
+                    .overlay(alignment: .topTrailing) {
+                        Label("已禁用", systemImage: "eye.slash.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(Color.black.opacity(0.65), in: Capsule())
+                            .padding(3)
+                    }
+                    .allowsHitTesting(false)
+            }
         }
         .overlay {
             if isSelected {
                 RoundedRectangle(cornerRadius: 5).strokeBorder(.white, lineWidth: 2).allowsHitTesting(false)
             }
         }
-        .opacity(preview?.id == clip.id ? 0.4 : 1)
+        .overlay(alignment: .bottomLeading) {
+            if clip.track > 0,
+               ((clip.keyframes?.isEmpty == false) || expandedKeyframeClips.contains(clip.id)) {
+                keyframeTrayOverlay(for: clip, width: width)
+            }
+        }
+        .opacity(preview?.id == clip.id ? 0.4 : (clip.isDisabled ? 0.6 : 1))
         .offset(x: start * pointsPerSecond)
         .help("\(clip.name) · 起点 \(timecode(start)) · 时长 \(timecode(clip.length))")
+    }
+
+    private func transitionSeamBlock(for clip: Clip) -> some View {
+        let tr = clip.transitionIn ?? .crossDissolve
+        let trDur = clip.transitionDuration ?? 0.5
+        let w = max(24, min(64, trDur * pointsPerSecond))
+        let startX = (clip.position ?? 0) * pointsPerSecond
+        let isSelected = selectedTransitionClipID == clip.id
+        return HStack(spacing: 3) {
+            Image(systemName: "rectangle.on.rectangle.angled")
+                .font(.system(size: 9, weight: .bold))
+            if w >= 46 {
+                Text(tr.label)
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 4)
+        .frame(width: w, height: min(24, rowHeight - 18))
+        .background(
+            RoundedRectangle(cornerRadius: 4)
+                .fill(isSelected ? StudioPalette.accent : Color.purple.opacity(0.85))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 4)
+                .strokeBorder(isSelected ? Color.white : Color.white.opacity(0.45), lineWidth: isSelected ? 1.5 : 0.8)
+        )
+        .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
+        .offset(x: max(0, startX - w / 2))
+        .onTapGesture {
+            timelineFocused = true
+            selectedGap = nil
+            selectedTransitionClipID = clip.id
+            select(clip.id, false)
+            command(.properties)
+        }
+        .contextMenu {
+            Button("编辑转场属性", systemImage: "slider.horizontal.3") {
+                selectedTransitionClipID = clip.id
+                select(clip.id, false)
+                command(.properties)
+            }
+            Button("移除转场（⌫）", role: .destructive) {
+                if selectedTransitionClipID == clip.id { selectedTransitionClipID = nil }
+                command(.removeTransition(clip.id))
+            }
+        }
+        .help("转场：\(tr.label)（\(String(format: "%.2fs", trDur))）· 点击编辑，按 ⌫ 移除")
+    }
+
+    private func addKeyframeAtPlayhead(for clip: Clip) {
+        let start = clip.position ?? 0
+        let rel = max(0, min(clip.length, currentTime() - start))
+        var edited = clip
+        var kfs = edited.keyframes ?? []
+        let kf = ClipKeyframe(
+            time: (rel * Double(safeFPS)).rounded() / Double(safeFPS),
+            opacity: clip.opacity ?? 1,
+            zoom: clip.zoom ?? 1,
+            offsetX: clip.offsetX ?? 0,
+            offsetY: clip.offsetY ?? 0,
+            rotation: clip.rotation ?? 0,
+            easing: .easeInOut
+        )
+        kfs.removeAll { abs($0.time - kf.time) < 0.04 }
+        kfs.append(kf)
+        kfs.sort { $0.time < $1.time }
+        edited.keyframes = kfs
+        expandedKeyframeClips.insert(clip.id)
+        updateClip(edited)
+    }
+
+    private func keyframeTrayOverlay(for clip: Clip, width: CGFloat) -> some View {
+        let kfs = (clip.keyframes ?? []).sorted { $0.time < $1.time }
+        let start = clip.position ?? 0
+        return ZStack(alignment: .leading) {
+            Rectangle()
+                .fill(Color.black.opacity(0.52))
+                .frame(width: width, height: 14)
+            Rectangle()
+                .fill(Color.orange.opacity(0.35))
+                .frame(width: width, height: 1)
+            ForEach(kfs) { kf in
+                let displayTime = (draggingKeyframe?.clipID == clip.id && draggingKeyframe?.kfID == kf.id)
+                    ? (draggingKeyframe?.time ?? kf.time) : kf.time
+                let x = max(4, min(width - 4, displayTime * pointsPerSecond))
+                Rectangle()
+                    .fill(Color.orange)
+                    .overlay(Rectangle().strokeBorder(Color.white, lineWidth: 0.8))
+                    .frame(width: 7, height: 7)
+                    .rotationEffect(.degrees(45))
+                    .offset(x: x - 3.5)
+                    .onTapGesture {
+                        seek(start + kf.time)
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 2)
+                            .onChanged { value in
+                                guard trackStates[clip.track]?.locked != true else { return }
+                                let nextT = max(0, min(clip.length, kf.time + value.translation.width / max(1, pointsPerSecond)))
+                                draggingKeyframe = (clip.id, kf.id, nextT)
+                            }
+                            .onEnded { value in
+                                defer { draggingKeyframe = nil }
+                                guard trackStates[clip.track]?.locked != true else { return }
+                                let nextT = max(0, min(clip.length, kf.time + value.translation.width / max(1, pointsPerSecond)))
+                                var edited = clip
+                                var list = edited.keyframes ?? []
+                                if let idx = list.firstIndex(where: { $0.id == kf.id }) {
+                                    list[idx].time = (nextT * Double(safeFPS)).rounded() / Double(safeFPS)
+                                    list.sort { $0.time < $1.time }
+                                    edited.keyframes = list
+                                    updateClip(edited)
+                                }
+                            }
+                    )
+                    .contextMenu {
+                        Menu("缓动曲线（当前：\((kf.easing ?? .easeInOut).label)）") {
+                            ForEach(KeyframeEasing.allCases) { ease in
+                                Button(ease.label) {
+                                    var edited = clip
+                                    var list = edited.keyframes ?? []
+                                    if let idx = list.firstIndex(where: { $0.id == kf.id }) {
+                                        list[idx].easing = ease
+                                        edited.keyframes = list
+                                        updateClip(edited)
+                                    }
+                                }
+                            }
+                        }
+                        Button("跳转到此关键帧") { seek(start + kf.time) }
+                        Divider()
+                        Button("删除此关键帧", role: .destructive) {
+                            var edited = clip
+                            var list = edited.keyframes ?? []
+                            list.removeAll { $0.id == kf.id }
+                            edited.keyframes = list.isEmpty ? nil : list
+                            updateClip(edited)
+                        }
+                    }
+                    .help("关键帧 \(String(format: "%.2fs", kf.time)) · \((kf.easing ?? .easeInOut).label) · 拖动调整时间，右键切换缓动")
+            }
+        }
+        .frame(width: width, height: 14, alignment: .leading)
+        .clipShape(RoundedRectangle(cornerRadius: 3))
     }
 
     private func trimHandle(_ clip: Clip, kind: TimelineDragKind) -> some View {
@@ -1033,13 +1456,40 @@ struct TrackStrip: View {
                 guard trackStates[clip.track]?.locked != true else { return }
                 timelineFocused = true
                 if !selection.contains(clip.id) { select(clip.id, false) }
-                preview = edited(clip, kind: kind, translation: value.translation)
+                let effectiveKind: TimelineDragKind = (kind == .move && trimMode == .slip) ? .slip : kind
+                preview = edited(clip, kind: effectiveKind, translation: value.translation)
             }
             .onEnded { value in
                 guard trackStates[clip.track]?.locked != true else { return }
-                let updated = edited(clip, kind: kind, translation: value.translation)
+                let effectiveKind: TimelineDragKind = (kind == .move && trimMode == .slip) ? .slip : kind
+                let updated = edited(clip, kind: effectiveKind, translation: value.translation)
                 preview = nil
-                if updated != clip { commit(updated) }
+                guard updated != clip else { return }
+                if trimMode == .roll && (kind == .head || kind == .tail) {
+                    let seamDelta: Double
+                    if kind == .head {
+                        seamDelta = (updated.position ?? 0) - (clip.position ?? 0)
+                        if let prev = clips.first(where: {
+                            $0.track == clip.track && $0.id != clip.id &&
+                            abs((($0.position ?? 0) + $0.length) - (clip.position ?? 0)) < 0.08
+                        }) {
+                            let rolledPrev = TimelineDrag.edit(prev, kind: .tail, delta: seamDelta, lane: prev.track, snapPoints: [], snapDistance: 0, fps: safeFPS)
+                            if rolledPrev != prev { commit(rolledPrev) }
+                        }
+                    } else {
+                        let oldEnd = (clip.position ?? 0) + clip.length
+                        let newEnd = (updated.position ?? 0) + updated.length
+                        seamDelta = newEnd - oldEnd
+                        if let nextClip = clips.first(where: {
+                            $0.track == clip.track && $0.id != clip.id &&
+                            abs(($0.position ?? 0) - oldEnd) < 0.08
+                        }) {
+                            let rolledNext = TimelineDrag.edit(nextClip, kind: .head, delta: seamDelta, lane: nextClip.track, snapPoints: [], snapDistance: 0, fps: safeFPS)
+                            if rolledNext != nextClip { commit(rolledNext) }
+                        }
+                    }
+                }
+                commit(updated)
             }
     }
 
@@ -1058,6 +1508,112 @@ struct TrackStrip: View {
         return TimelineDrag.edit(clip, kind: kind, delta: translation.width / pointsPerSecond, lane: lane,
                                  snapPoints: snapTargets, snapDistance: min(0.35, 8 / pointsPerSecond),
                                  fps: safeFPS)
+    }
+
+    // MARK: - Marquee Selection & Zone Overlay
+
+    private var marqueeDragGesture: some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .named(dragSpace))
+            .onChanged { value in
+                guard !blade else { return }
+                if marqueeSessionStart == nil {
+                    timelineFocused = true
+                    marqueeSessionStart = value.startLocation
+                    let additive = NSEvent.modifierFlags.contains(.shift) || NSEvent.modifierFlags.contains(.command)
+                    marqueeInitialSelection = additive ? selection : []
+                    marqueeInitialCaptions = additive ? selectedCaptions : []
+                }
+                let start = marqueeSessionStart ?? value.startLocation
+                let current = value.location
+                let rect = CGRect(
+                    x: min(start.x, current.x),
+                    y: min(start.y, current.y),
+                    width: abs(current.x - start.x),
+                    height: abs(current.y - start.y)
+                )
+                let visibleRect = (rect.width >= 2 || rect.height >= 2) ? rect : nil
+                marqueeBox.rect = visibleRect
+                let result = computeMarqueeHits(in: visibleRect)
+                if marqueePreviewClips != result.clips {
+                    marqueePreviewClips = result.clips
+                }
+                if marqueePreviewCaptions != result.captions {
+                    marqueePreviewCaptions = result.captions
+                }
+            }
+            .onEnded { _ in
+                let finalClips = marqueePreviewClips
+                let finalCaptions = marqueePreviewCaptions
+                marqueeBox.rect = nil
+                marqueeSessionStart = nil
+                marqueePreviewClips = nil
+                marqueePreviewCaptions = nil
+                marqueeInitialSelection = []
+                marqueeInitialCaptions = []
+                if let finalClips, let finalCaptions {
+                    setSelection(finalClips, finalCaptions)
+                }
+            }
+    }
+
+    private func computeMarqueeHits(in rect: CGRect?) -> (clips: Set<Clip.ID>, captions: Set<Caption.ID>) {
+        guard let rect else {
+            return (marqueeInitialSelection, marqueeInitialCaptions)
+        }
+        let scale = max(0.0001, pointsPerSecond)
+        let minTime = Double(rect.minX) / scale
+        let maxTime = Double(rect.maxX) / scale
+
+        var hitCaptions = marqueeInitialCaptions
+        if rect.minY < captionHeight && rect.maxY > 0 {
+            for caption in captions {
+                if caption.end < minTime { continue }
+                if caption.start > maxTime { break }
+                let start = caption.start * scale
+                let width = max(14, (caption.end - caption.start) * scale)
+                let captionRect = CGRect(x: start, y: 3, width: width, height: captionHeight - 6)
+                if rect.intersects(captionRect) {
+                    hitCaptions.insert(caption.id)
+                }
+            }
+        }
+
+        var hitClips = marqueeInitialSelection
+        for (idx, lane) in lanes.enumerated() {
+            let laneTop = captionHeight + 4 + CGFloat(idx) * (rowHeight + 4)
+            let laneBottom = laneTop + rowHeight
+            if rect.maxY <= laneTop || rect.minY >= laneBottom { continue }
+            for clip in clips where clip.track == lane {
+                let startSec = clip.position ?? 0
+                if startSec + clip.length < minTime || startSec > maxTime { continue }
+                let start = startSec * scale
+                let width = max(12, clip.length * scale)
+                let clipRect = CGRect(x: start, y: laneTop + 2, width: width, height: rowHeight - 4)
+                if rect.intersects(clipRect) {
+                    hitClips.insert(clip.id)
+                }
+            }
+        }
+        return (hitClips, hitCaptions)
+    }
+
+    private var marqueeOverlay: some View {
+        MarqueeSelectionBox(model: marqueeBox)
+    }
+
+    @ViewBuilder
+    private var zoneOverlay: some View {
+        if let zone, zone.end > zone.start {
+            let x = zone.start * pointsPerSecond
+            let w = max(2, (zone.end - zone.start) * pointsPerSecond)
+            Rectangle()
+                .fill(StudioPalette.accent.opacity(0.11))
+                .overlay(alignment: .leading) { Rectangle().fill(StudioPalette.accent.opacity(0.7)).frame(width: 1.5) }
+                .overlay(alignment: .trailing) { Rectangle().fill(StudioPalette.accent.opacity(0.7)).frame(width: 1.5) }
+                .frame(width: w)
+                .offset(x: x)
+                .allowsHitTesting(false)
+        }
     }
 
     // MARK: - Playhead, Grid & Ruler
@@ -1136,6 +1692,22 @@ struct TrackStrip: View {
                 context.stroke(tick, with: .color(.secondary.opacity(0.6)))
                 let label = Text(timecode(time, frames: step < 1)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 context.draw(label, at: CGPoint(x: x + 4, y: 9), anchor: .leading)
+            }
+            if let zone, zone.end > zone.start {
+                let zx0 = zone.start * pointsPerSecond - Double(horizontalOffset)
+                let zx1 = zone.end * pointsPerSecond - Double(horizontalOffset)
+                let clamped0 = max(0, zx0)
+                let clamped1 = min(size.width, zx1)
+                if clamped1 > clamped0 {
+                    context.fill(
+                        Path(CGRect(x: clamped0, y: 0, width: clamped1 - clamped0, height: size.height)),
+                        with: .color(StudioPalette.accent.opacity(0.22))
+                    )
+                    context.fill(
+                        Path(CGRect(x: clamped0, y: size.height - 3, width: clamped1 - clamped0, height: 3)),
+                        with: .color(StudioPalette.accent)
+                    )
+                }
             }
             for item in markers {
                 let x = item.time * pointsPerSecond - Double(horizontalOffset)

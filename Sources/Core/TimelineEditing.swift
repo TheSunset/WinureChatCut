@@ -5,9 +5,23 @@ enum TimelinePlacement: Equatable {
 }
 
 enum TimelineCommand {
-    case copy, cut, paste, duplicate, delete, rippleDelete, selectAll, deselect, properties
+    case copy, cut, paste, pasteInsert, pasteEffects, duplicate, delete, rippleDelete, selectAll, deselect, properties
     case rippleTrimStart, rippleTrimEnd
-    case step(Int), nudge(Int)
+    case step(Int), nudge(Int), moveTrack(Int)
+    case toggleEnabled, splitAll, toggleLink, toggleInspector
+    case selectAfter(trackOnly: Bool), selectBefore(trackOnly: Bool)
+    case setZoneIn, setZoneOut, clearZone, setZoneFromSelection
+    case jumpMarker(forward: Bool), deleteMarkerAtPlayhead
+    case deleteGap(TimelineGap)
+    case removeTransition(Clip.ID)
+}
+
+struct TimelineGap: Codable, Hashable {
+    var track: Int
+    var start: Double
+    var end: Double
+
+    var duration: Double { max(0, end - start) }
 }
 
 struct CutRange: Codable, Hashable {
@@ -85,6 +99,128 @@ enum TimelineEditing {
         }
         guard !rightIDs.isEmpty else { return nil }
         return (current, rightIDs)
+    }
+
+    /// Splits every unlocked clip spanning `time` across all tracks, preserving linkGroupID pairs on the right half.
+    static func splitAll(
+        _ clips: [Clip],
+        at time: Double,
+        fps: Int = 30,
+        lockedTracks: Set<Int> = []
+    ) -> (clips: [Clip], rightIDs: [Clip.ID])? {
+        let minLen = frameDuration(fps: fps)
+        guard time.isFinite else { return nil }
+        var current = clips
+        var rightIDs: [Clip.ID] = []
+        var newGroupForOld: [UUID: UUID] = [:]
+        let candidates = clips.filter { clip in
+            guard !lockedTracks.contains(clip.track) else { return false }
+            let start = clip.position ?? 0
+            let end = start + clip.length
+            return time - start >= minLen - 0.000001 && end - time >= minLen - 0.000001
+        }
+        for target in candidates {
+            guard let splitResult = split(current, id: target.id, at: time, fps: fps) else { continue }
+            current = splitResult.clips
+            if let oldGroup = target.linkGroupID {
+                let mapped = newGroupForOld[oldGroup] ?? UUID()
+                newGroupForOld[oldGroup] = mapped
+                if let idx = current.firstIndex(where: { $0.id == splitResult.right.id }) {
+                    current[idx].linkGroupID = mapped
+                }
+            }
+            rightIDs.append(splitResult.right.id)
+        }
+        guard !rightIDs.isEmpty else { return nil }
+        return (current, rightIDs)
+    }
+
+    /// Removes or ripple-deletes the timeline interval `[range.start, range.end]` across all unlocked tracks.
+    static func cutZone(
+        _ range: CutRange,
+        from clips: [Clip],
+        ripple: Bool,
+        lockedTracks: Set<Int> = []
+    ) -> [Clip] {
+        guard range.start.isFinite, range.end.isFinite, range.end > range.start else { return clips }
+        let span = range.end - range.start
+        var result: [Clip] = []
+        for clip in clips {
+            if lockedTracks.contains(clip.track) {
+                result.append(clip)
+                continue
+            }
+            let start = clip.position ?? 0
+            let end = start + clip.length
+            if end <= range.start + 0.000001 {
+                result.append(clip)
+            } else if start >= range.end - 0.000001 {
+                var shifted = clip
+                if ripple { shifted.position = max(0, start - span) }
+                result.append(shifted)
+            } else {
+                if range.start - start > 0.000001, let left = fragment(clip, from: start, to: range.start) {
+                    result.append(left)
+                }
+                if end - range.end > 0.000001, var right = fragment(clip, from: range.end, to: end, newIdentity: true) {
+                    if ripple { right.position = max(0, range.start) }
+                    result.append(right)
+                }
+            }
+        }
+        return result
+    }
+
+    /// Computes selectable empty gaps between consecutive clips (including leading gap from 0) on every track.
+    static func gaps(in clips: [Clip]) -> [TimelineGap] {
+        let grouped = Dictionary(grouping: clips, by: \.track)
+        var result: [TimelineGap] = []
+        for (track, items) in grouped {
+            let sorted = items.sorted { ($0.position ?? 0) < ($1.position ?? 0) }
+            var cursor = 0.0
+            for clip in sorted {
+                let s = clip.position ?? 0
+                if s - cursor >= 0.05 {
+                    result.append(TimelineGap(track: track, start: cursor, end: s))
+                }
+                cursor = max(cursor, s + clip.length)
+            }
+        }
+        return result
+    }
+
+    /// Closes a selected gap by shifting subsequent clips left (single track or all unlocked tracks).
+    static func closeGap(_ gap: TimelineGap, in clips: [Clip], allTracks: Bool, lockedTracks: Set<Int> = []) -> [Clip] {
+        let shift = gap.duration
+        guard shift > 0.0001 else { return clips }
+        return clips.map { clip in
+            guard !lockedTracks.contains(clip.track) else { return clip }
+            guard allTracks || clip.track == gap.track else { return clip }
+            let pos = clip.position ?? 0
+            guard pos >= gap.end - 0.001 else { return clip }
+            var moved = clip
+            moved.position = max(0, pos - shift)
+            return moved
+        }
+    }
+
+    /// Compacts all clips on a track (e.g. main video track V1) sequentially from 0 with zero gaps.
+    static func compactTrack(_ track: Int, in clips: [Clip], lockedTracks: Set<Int> = []) -> [Clip] {
+        guard !lockedTracks.contains(track) else { return clips }
+        let sortedIDs = clips.filter { $0.track == track }
+            .sorted { ($0.position ?? 0) < ($1.position ?? 0) }
+        var newPositions: [Clip.ID: Double] = [:]
+        var cursor = 0.0
+        for clip in sortedIDs {
+            newPositions[clip.id] = cursor
+            cursor += clip.length
+        }
+        return clips.map { clip in
+            guard let pos = newPositions[clip.id] else { return clip }
+            var moved = clip
+            moved.position = pos
+            return moved
+        }
     }
 
     static func cut(_ ranges: [CutRange], from clip: Clip, in clips: [Clip],
@@ -245,7 +381,7 @@ enum TimelineEditing {
 }
 
 enum TimelineDragKind {
-    case move, head, tail
+    case move, head, tail, slip
 }
 
 struct TimelineDrag {
@@ -283,6 +419,12 @@ struct TimelineDrag {
             let maximum = end + (clip.duration - clip.end) / rate
             let next = legalTime(snapped(end + delta, to: snapPoints), lower: minimum, upper: maximum)
             edited.end = min(clip.duration, clip.end + (next - end) * rate)
+        case .slip:
+            let sourceSpan = clip.end - clip.start
+            let maxStart = max(0, clip.duration - sourceSpan)
+            let nextStart = legalTime(clip.start - delta * rate, lower: 0, upper: maxStart)
+            edited.start = nextStart
+            edited.end = min(clip.duration, nextStart + sourceSpan)
         }
         return edited.isValid ? edited : clip
     }

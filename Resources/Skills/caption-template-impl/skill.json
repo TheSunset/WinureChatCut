@@ -1,0 +1,12 @@
+{
+  "surfaces": [
+    "builtin",
+    "codex-acp",
+    "claude-acp",
+    "codex-external",
+    "external"
+  ],
+  "descriptions": {
+    "builtin": "Design or recreate custom animated captions and kinetic typography (动态字幕/花字) as reusable caption source bound to real speech in a ChatCut project. Ordinary subtitle wording and presets use transcription; standalone animation uses create-motion-graphics."
+  }
+}

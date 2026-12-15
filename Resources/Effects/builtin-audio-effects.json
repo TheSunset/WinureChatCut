@@ -1,0 +1,1398 @@
+{
+  "audioEffects": [
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/3d-surround.ts\nfunction mount({ context, input, output, properties = {} }) {\n  const clamp = (v, lo, hi, fb) => {\n    const n = Number(v ?? fb);\n    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;\n  };\n  const rateNorm = clamp(properties.rate, 0, 100, 50) / 100;\n  const posNorm = clamp(properties.position, 0, 100, 50) / 100;\n  const sr = context.sampleRate || 48e3;\n  const nyq = sr * 0.45;\n  const butterworthDb = 20 * Math.log10(Math.SQRT1_2);\n  const orbitHz = 0.095 * Math.pow(16, rateNorm);\n  const centerPan = (posNorm - 0.5) * 2;\n  const panExcursion = Math.min(0.88, Math.max(0, 1 - Math.abs(centerPan)));\n  const panner = context.createStereoPanner();\n  panner.pan.value = centerPan;\n  const lfo = context.createOscillator();\n  lfo.type = \"sine\";\n  lfo.frequency.value = orbitHz;\n  const lfoDepth = context.createGain();\n  lfoDepth.gain.value = panExcursion;\n  lfo.connect(lfoDepth).connect(panner.pan);\n  lfo.start(0);\n  const ambHp = context.createBiquadFilter();\n  ambHp.type = \"highpass\";\n  ambHp.frequency.value = Math.min(220, nyq);\n  ambHp.Q.value = butterworthDb;\n  const ambLp = context.createBiquadFilter();\n  ambLp.type = \"lowpass\";\n  ambLp.frequency.value = Math.min(4400, nyq);\n  ambLp.Q.value = butterworthDb;\n  const ambDelayL = context.createDelay(0.05);\n  ambDelayL.delayTime.value = 0.015;\n  const ambDelayR = context.createDelay(0.05);\n  ambDelayR.delayTime.value = 0.023;\n  const ambPanL = context.createStereoPanner();\n  ambPanL.pan.value = -0.82;\n  const ambPanR = context.createStereoPanner();\n  ambPanR.pan.value = 0.82;\n  const ambGainL = context.createGain();\n  ambGainL.gain.value = 0.14;\n  const ambGainR = context.createGain();\n  ambGainR.gain.value = 0.14;\n  const mixBus = context.createGain();\n  const mainGain = context.createGain();\n  mainGain.gain.value = 0.82;\n  input.connect(panner).connect(mainGain).connect(mixBus);\n  input.connect(ambHp).connect(ambLp);\n  ambLp.connect(ambDelayL).connect(ambGainL).connect(ambPanL).connect(mixBus);\n  ambLp.connect(ambDelayR).connect(ambGainR).connect(ambPanR).connect(mixBus);\n  const limiter = context.createDynamicsCompressor();\n  limiter.threshold.value = -2;\n  limiter.knee.value = 3;\n  limiter.ratio.value = 10;\n  limiter.attack.value = 2e-3;\n  limiter.release.value = 0.07;\n  mixBus.connect(limiter).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Smooth orbital stereo panning that glides continuously around the listener with subtle spatial width ambience.",
+      "id": "builtin:audio-effect-3d-surround",
+      "name": "3D Surround",
+      "properties": [
+        {
+          "key": "rate",
+          "label": "Orbit Speed",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 50
+        },
+        {
+          "key": "position",
+          "label": "Center Position",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 50
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/bass-boost.ts\nfunction mount({ context, input, output, properties = {} }) {\n  const clamp = (v, lo, hi, fb) => {\n    const n = Number(v ?? fb);\n    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;\n  };\n  const strength = clamp(properties.strength, 0, 100, 100) / 100;\n  const sr = context.sampleRate || 48e3;\n  const nyq = sr * 0.45;\n  const butterworthDb = 20 * Math.log10(Math.SQRT1_2);\n  const biquad = (type, freq, q = butterworthDb, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(freq, nyq);\n    node.Q.value = q;\n    node.gain.value = db;\n    return node;\n  };\n  const subGuard = biquad(\"highpass\", 32, butterworthDb);\n  const deepShelf = biquad(\"lowshelf\", 115, 0.707, 7.5 * strength);\n  const bodyShelf = biquad(\"lowshelf\", 215, 0.707, 5 * strength);\n  const warmPunch = biquad(\"peaking\", 210, 0.9, 2.5 * strength);\n  const vocalClarity = biquad(\"highshelf\", 4500, 0.707, 0.6 * strength);\n  const lowSplit = biquad(\"lowpass\", 220, butterworthDb);\n  const shaper = context.createWaveShaper();\n  const nCurve = 1025;\n  const curve = new Float32Array(nCurve);\n  const drive = 2;\n  const norm = Math.tanh(drive);\n  for (let i = 0; i < nCurve; i++) {\n    const x = i * 2 / (nCurve - 1) - 1;\n    curve[i] = Math.tanh((x + 0.08 * x * x) * drive) / norm;\n  }\n  shaper.curve = curve;\n  shaper.oversample = \"2x\";\n  const harmClean = biquad(\"lowpass\", 380, butterworthDb);\n  const harmGain = context.createGain();\n  harmGain.gain.value = 0.22 * strength;\n  const mixBus = context.createGain();\n  const mainGain = context.createGain();\n  mainGain.gain.value = 0.92;\n  input.connect(subGuard).connect(deepShelf).connect(bodyShelf).connect(warmPunch).connect(vocalClarity).connect(mainGain).connect(mixBus);\n  subGuard.connect(lowSplit).connect(shaper).connect(harmClean).connect(harmGain).connect(mixBus);\n  const limiter = context.createDynamicsCompressor();\n  limiter.threshold.value = -2.5;\n  limiter.knee.value = 5;\n  limiter.ratio.value = 10;\n  limiter.attack.value = 3e-3;\n  limiter.release.value = 0.08;\n  mixBus.connect(limiter).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Rich deep warm bass enhancement with low-shelf weight, warm chest punch, and transparent peak limiting.",
+      "id": "builtin:audio-effect-bass-boost",
+      "name": "Bass Boost",
+      "properties": [
+        {
+          "key": "strength",
+          "label": "Strength",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 100
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/chorus.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  const delay = context.createDelay(0.05);\n  delay.delayTime.value = 0.02;\n  const oscillator = context.createOscillator();\n  oscillator.frequency.value = value(\"rate\", 0.8, 0.05, 5);\n  oscillator.connect(gain(value(\"depth\", 4, 0, 4) / 1e3)).connect(delay.delayTime);\n  oscillator.start(0);\n  input.connect(delay);\n  delay.connect(gain(value(\"feedback\", 0, 0, 0.8))).connect(delay);\n  mix(delay);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Modulated delay with adjustable rate, depth, feedback and mix.",
+      "id": "builtin:audio-effect-chorus",
+      "name": "Chorus",
+      "properties": [
+        {
+          "key": "rate",
+          "label": "Rate (Hz)",
+          "max": 5,
+          "min": 0.05,
+          "step": 0.05,
+          "type": "number",
+          "defaultValue": 0.8
+        },
+        {
+          "key": "depth",
+          "label": "Depth (ms)",
+          "max": 4,
+          "min": 0,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 4
+        },
+        {
+          "key": "feedback",
+          "label": "Feedback",
+          "max": 0.8,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0
+        },
+        {
+          "key": "mix",
+          "label": "Wet Mix",
+          "max": 1,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.5
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/compressor.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  const compressor = context.createDynamicsCompressor();\n  compressor.threshold.value = value(\"threshold\", -24, -100, 0);\n  compressor.ratio.value = value(\"ratio\", 4, 1, 20);\n  compressor.knee.value = value(\"knee\", 12, 0, 40);\n  compressor.attack.value = value(\"attack\", 10, 0, 1e3) / 1e3;\n  compressor.release.value = value(\"release\", 250, 1, 1e3) / 1e3;\n  input.connect(compressor).connect(gain(10 ** (value(\"makeup\", 0, -24, 24) / 20))).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Control dynamics with threshold, ratio, knee, attack and release. The compressor applies automatic make-up gain. Make-up Gain (dB) is an additional output trim; 0 dB preserves the automatic make-up gain without adding manual gain.",
+      "id": "builtin:audio-effect-compressor",
+      "name": "Compressor",
+      "properties": [
+        {
+          "key": "threshold",
+          "label": "Threshold (dB)",
+          "max": 0,
+          "min": -100,
+          "step": 1,
+          "type": "number",
+          "defaultValue": -24
+        },
+        {
+          "key": "ratio",
+          "label": "Ratio",
+          "max": 20,
+          "min": 1,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 4
+        },
+        {
+          "key": "knee",
+          "label": "Knee (dB)",
+          "max": 40,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 12
+        },
+        {
+          "key": "attack",
+          "label": "Attack (ms)",
+          "max": 1000,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 10
+        },
+        {
+          "key": "release",
+          "label": "Release (ms)",
+          "max": 1000,
+          "min": 1,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 250
+        },
+        {
+          "key": "makeup",
+          "label": "Make-up Gain (dB)",
+          "max": 24,
+          "min": -24,
+          "step": 0.5,
+          "type": "number",
+          "defaultValue": 0
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "",
+      "runtime": {
+        "kind": "ffmpeg",
+        "filter": "deesser"
+      },
+      "description": "Reduce harsh vocal sibilance. Frequency control is normalized, not measured in Hz.",
+      "id": "builtin:audio-effect-deesser",
+      "name": "De-esser",
+      "properties": [
+        {
+          "key": "intensity",
+          "label": "Intensity",
+          "max": 1,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.5
+        },
+        {
+          "key": "maxReductionDb",
+          "label": "Maximum reduction (dB)",
+          "max": 48,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 24
+        },
+        {
+          "key": "frequency",
+          "label": "Frequency control",
+          "max": 1,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.5
+        },
+        {
+          "key": "output",
+          "label": "Listen",
+          "defaultValue": "output",
+          "options": [
+            {
+              "label": "Processed",
+              "value": "output"
+            },
+            {
+              "label": "Removed sibilance",
+              "value": "sibilance"
+            },
+            {
+              "label": "Original",
+              "value": "input"
+            }
+          ],
+          "type": "select"
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/delay-echo.ts\nfunction mount({ context, input, output, properties = {} }) {\n  const clamp = (v, lo, hi, fb) => {\n    const n = Number(v ?? fb);\n    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;\n  };\n  const strength = clamp(properties.strength, 0, 100, 100) / 100;\n  const sr = context.sampleRate || 48e3;\n  const nyq = sr * 0.45;\n  const butterworthDb = 20 * Math.log10(Math.SQRT1_2);\n  const biquad = (type, freq, q = butterworthDb, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(freq, nyq);\n    node.Q.value = q;\n    node.gain.value = db;\n    return node;\n  };\n  const sendHp = biquad(\"highpass\", 160);\n  const sendScoop = biquad(\"peaking\", 500, 1, -3);\n  const sendAir = biquad(\"highshelf\", 2200, 0.707, 2.2);\n  input.connect(sendHp).connect(sendScoop).connect(sendAir);\n  const delayL = context.createDelay(0.25);\n  delayL.delayTime.value = 0.055;\n  const dampL = biquad(\"lowpass\", 3900);\n  const fbL = context.createGain();\n  fbL.gain.value = 0.28;\n  const panL = context.createStereoPanner();\n  panL.pan.value = -0.72;\n  const gainL = context.createGain();\n  gainL.gain.value = 0.46;\n  sendAir.connect(delayL);\n  delayL.connect(dampL).connect(fbL).connect(delayL);\n  dampL.connect(gainL).connect(panL);\n  const delayR = context.createDelay(0.25);\n  delayR.delayTime.value = 0.082;\n  const dampR = biquad(\"lowpass\", 3600);\n  const fbR = context.createGain();\n  fbR.gain.value = 0.3;\n  const panR = context.createStereoPanner();\n  panR.pan.value = 0.72;\n  const gainR = context.createGain();\n  gainR.gain.value = 0.44;\n  sendAir.connect(delayR);\n  delayR.connect(dampR).connect(fbR).connect(delayR);\n  dampR.connect(gainR).connect(panR);\n  const slapBus = context.createGain();\n  panL.connect(slapBus);\n  panR.connect(slapBus);\n  const irDur = 1.05;\n  const irLen = Math.max(512, Math.floor(sr * irDur));\n  const irBuf = context.createBuffer(2, irLen, sr);\n  let seed = 1145854290;\n  const rand = () => {\n    seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;\n    return seed / 4294967296;\n  };\n  for (let ch = 0; ch < 2; ch++) {\n    const data = irBuf.getChannelData(ch);\n    const decayRate = ch === 0 ? 4.8 : 4.4;\n    let lp = 0;\n    for (let i = 0; i < irLen; i++) {\n      const t = i / sr;\n      const attack = Math.min(1, t / 0.015);\n      const env = attack * Math.exp(-t * decayRate);\n      const n = rand() * 2 - 1;\n      lp = lp * 0.62 + n * 0.38;\n      data[i] = lp * env * 0.055;\n    }\n    data[0] = 0;\n  }\n  const convolver = context.createConvolver();\n  convolver.normalize = false;\n  convolver.buffer = irBuf;\n  const modDelay = context.createDelay(0.04);\n  modDelay.delayTime.value = 0.012;\n  const modLfo = context.createOscillator();\n  modLfo.type = \"sine\";\n  modLfo.frequency.value = 0.45;\n  const modDepth = context.createGain();\n  modDepth.gain.value = 55e-5;\n  modLfo.connect(modDepth).connect(modDelay.delayTime);\n  modLfo.start(0);\n  const tailGain = context.createGain();\n  tailGain.gain.value = 0.58;\n  const wetBus = context.createGain();\n  slapBus.connect(wetBus);\n  slapBus.connect(convolver).connect(modDelay).connect(tailGain).connect(wetBus);\n  const dryGain = context.createGain();\n  dryGain.gain.value = 0.88;\n  const wetGain = context.createGain();\n  wetGain.gain.value = 0.78 * strength;\n  const mixBus = context.createGain();\n  input.connect(dryGain).connect(mixBus);\n  wetBus.connect(wetGain).connect(mixBus);\n  const limiter = context.createDynamicsCompressor();\n  limiter.threshold.value = -2;\n  limiter.knee.value = 3;\n  limiter.ratio.value = 10;\n  limiter.attack.value = 2e-3;\n  limiter.release.value = 0.07;\n  mixBus.connect(limiter).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Short stereo slapback delays feeding into an asymmetric warm modulated stereo room tail.",
+      "id": "builtin:audio-effect-delay-echo",
+      "name": "Delay Echo",
+      "properties": [
+        {
+          "key": "strength",
+          "label": "Strength",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 100
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/delay.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  const delay = context.createDelay(2);\n  delay.delayTime.value = value(\"time\", 250, 1, 2e3) / 1e3;\n  input.connect(delay);\n  delay.connect(filter(\"lowpass\", value(\"damping\", 6e3, 200, 2e4))).connect(gain(value(\"feedback\", 0.3, 0, 0.85))).connect(delay);\n  mix(delay);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Repeating echoes with filtered feedback and dry/wet mix.",
+      "id": "builtin:audio-effect-delay",
+      "name": "Delay / Echo",
+      "properties": [
+        {
+          "key": "time",
+          "label": "Delay (ms)",
+          "max": 2000,
+          "min": 1,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 250
+        },
+        {
+          "key": "feedback",
+          "label": "Feedback",
+          "max": 0.85,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.3
+        },
+        {
+          "key": "damping",
+          "label": "Feedback Low-pass (Hz)",
+          "max": 20000,
+          "min": 200,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 6000
+        },
+        {
+          "key": "mix",
+          "label": "Wet Mix",
+          "max": 1,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.25
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/dialogue-clarity.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  input.connect(filter(\"highpass\", value(\"cutoff\", 80, 20, 300))).connect(filter(\"peaking\", 3e3, 0.8, value(\"presence\", 3, 0, 12))).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Reduce low rumble and add presence to dialogue.",
+      "id": "builtin:audio-effect-dialogue-clarity",
+      "name": "Dialogue Clarity",
+      "properties": [
+        {
+          "key": "cutoff",
+          "label": "High-pass (Hz)",
+          "max": 300,
+          "min": 20,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 80
+        },
+        {
+          "key": "presence",
+          "label": "Presence (dB)",
+          "max": 12,
+          "min": 0,
+          "step": 0.5,
+          "type": "number",
+          "defaultValue": 3
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/dialogue-level.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  const compressor = context.createDynamicsCompressor();\n  compressor.threshold.value = value(\"threshold\", -24, -100, 0);\n  compressor.ratio.value = value(\"ratio\", 4, 1, 20);\n  compressor.knee.value = value(\"knee\", 12, 0, 40);\n  compressor.attack.value = value(\"attack\", 10, 0, 1e3) / 1e3;\n  compressor.release.value = value(\"release\", 250, 1, 1e3) / 1e3;\n  input.connect(compressor).connect(gain(10 ** (value(\"makeup\", 0, -24, 24) / 20))).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Gentle compression for more consistent dialogue.",
+      "id": "builtin:audio-effect-dialogue-level",
+      "name": "Dialogue Level",
+      "properties": [
+        {
+          "key": "threshold",
+          "label": "Threshold (dB)",
+          "max": 0,
+          "min": -100,
+          "step": 1,
+          "type": "number",
+          "defaultValue": -20
+        },
+        {
+          "key": "ratio",
+          "label": "Ratio",
+          "max": 20,
+          "min": 1,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 3
+        },
+        {
+          "key": "knee",
+          "label": "Knee (dB)",
+          "max": 40,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 18
+        },
+        {
+          "key": "attack",
+          "label": "Attack (ms)",
+          "max": 1000,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 15
+        },
+        {
+          "key": "release",
+          "label": "Release (ms)",
+          "max": 1000,
+          "min": 1,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 180
+        },
+        {
+          "key": "makeup",
+          "label": "Make-up Gain (dB)",
+          "max": 24,
+          "min": -24,
+          "step": 0.5,
+          "type": "number",
+          "defaultValue": 2
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/distortion.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  const shaper = context.createWaveShaper();\n  const curve = new Float32Array(4097);\n  const drive = 10 ** (value(\"drive\", 12, 0, 36) / 20);\n  for (let i = 0; i < curve.length; i++)\n    curve[i] = Math.tanh((2 * i / (curve.length - 1) - 1) * drive);\n  shaper.curve = curve;\n  shaper.oversample = \"2x\";\n  const wet = gain(10 ** (value(\"output\", -6, -36, 0) / 20));\n  input.connect(shaper).connect(wet);\n  mix(wet);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Soft clipping with drive, output trim and dry/wet mix.",
+      "id": "builtin:audio-effect-distortion",
+      "name": "Saturation / Distortion",
+      "properties": [
+        {
+          "key": "drive",
+          "label": "Drive (dB)",
+          "max": 36,
+          "min": 0,
+          "step": 0.5,
+          "type": "number",
+          "defaultValue": 12
+        },
+        {
+          "key": "output",
+          "label": "Output (dB)",
+          "max": 0,
+          "min": -36,
+          "step": 0.5,
+          "type": "number",
+          "defaultValue": -6
+        },
+        {
+          "key": "mix",
+          "label": "Wet Mix",
+          "max": 1,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.5
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "",
+      "runtime": {
+        "kind": "ffmpeg",
+        "filter": "adynamicequalizer"
+      },
+      "description": "Cut a bell-shaped frequency band only when its detector exceeds the threshold. Each channel is detected independently.",
+      "id": "builtin:audio-effect-dynamic-equalizer",
+      "name": "Dynamic EQ",
+      "properties": [
+        {
+          "key": "thresholdDb",
+          "label": "Threshold (dBFS)",
+          "max": 0,
+          "min": -80,
+          "step": 1,
+          "type": "number",
+          "defaultValue": -30
+        },
+        {
+          "key": "maxReductionDb",
+          "label": "Maximum cut (dB)",
+          "max": 24,
+          "min": 2,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 6
+        },
+        {
+          "key": "amount",
+          "label": "Reduction per dB above threshold",
+          "max": 4,
+          "min": 0,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 1
+        },
+        {
+          "key": "detectionFrequencyHz",
+          "label": "Detection frequency (Hz)",
+          "max": 20000,
+          "min": 20,
+          "step": 10,
+          "type": "number",
+          "defaultValue": 3000
+        },
+        {
+          "key": "detectionQ",
+          "label": "Detection Q",
+          "max": 20,
+          "min": 0.1,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 1
+        },
+        {
+          "key": "targetFrequencyHz",
+          "label": "EQ frequency (Hz)",
+          "max": 20000,
+          "min": 20,
+          "step": 10,
+          "type": "number",
+          "defaultValue": 3000
+        },
+        {
+          "key": "targetQ",
+          "label": "EQ Q",
+          "max": 20,
+          "min": 0.1,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 1
+        },
+        {
+          "key": "attackMs",
+          "label": "Detection attack (ms)",
+          "max": 2000,
+          "min": 0.01,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 10
+        },
+        {
+          "key": "releaseMs",
+          "label": "Detection release (ms)",
+          "max": 2000,
+          "min": 0.01,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 150
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/electronic-voice.ts\nfunction createFourier(size) {\n  const reversed = new Uint16Array(size);\n  const cos = new Float64Array(size / 2);\n  const sin = new Float64Array(size / 2);\n  for (let i = 1; i < size; i++) {\n    reversed[i] = reversed[i >> 1] >> 1 | (i & 1) * size / 2;\n  }\n  for (let i = 0; i < size / 2; i++) {\n    cos[i] = Math.cos(2 * Math.PI * i / size);\n    sin[i] = Math.sin(2 * Math.PI * i / size);\n  }\n  return (real, imag, inverse = false) => {\n    for (let i = 0; i < size; i++) {\n      const j = reversed[i];\n      if (j <= i) continue;\n      const r = real[i];\n      const v = imag[i];\n      real[i] = real[j];\n      imag[i] = imag[j];\n      real[j] = r;\n      imag[j] = v;\n    }\n    for (let width = 2; width <= size; width *= 2) {\n      const half = width / 2;\n      const stride = size / width;\n      for (let at = 0; at < size; at += width) {\n        for (let k = 0; k < half; k++) {\n          const i = at + k;\n          const j = i + half;\n          const tw = k * stride;\n          const a = cos[tw];\n          const b = inverse ? sin[tw] : -sin[tw];\n          const r = a * real[j] - b * imag[j];\n          const v = a * imag[j] + b * real[j];\n          real[j] = real[i] - r;\n          imag[j] = imag[i] - v;\n          real[i] += r;\n          imag[i] += v;\n        }\n      }\n    }\n    if (inverse) {\n      for (let i = 0; i < size; i++) {\n        real[i] /= size;\n        imag[i] /= size;\n      }\n    }\n  };\n}\nfunction findPitchValleys(curve) {\n  const f = Math.fround;\n  const peaks = [];\n  for (let j = 255; j >= 30; j--) {\n    const y0 = curve[j - 1];\n    const y1 = curve[j];\n    const y2 = curve[j + 1];\n    if (!(y1 < y0 && y1 < y2)) continue;\n    const a = j - 1;\n    const b = j;\n    const c = j + 1;\n    const aa = a * a;\n    const bb = b * b;\n    const den = f(\n      f(f(f(f(aa * b) - f(c * aa)) - f(f(a * b) * b)) + f(c * f(c * a))) + f(c * bb)\n    ) - f(c * f(c * b));\n    if (!den) continue;\n    const alpha = f(\n      f(f(f((b - c) * y0) - f((a - c) * y1)) + f(y2 * (a - b))) / den\n    );\n    const beta = f(\n      f(f(f((aa - c * c) * y1) - f((bb - c * c) * y0)) - f((aa - bb) * y2)) / den\n    );\n    if (!alpha) continue;\n    const pos = f(-beta / f(alpha + alpha));\n    const numerator = f(\n      f(f(f(y2 * (a * b)) * (a - b)) - f(f(y1 * (c * a)) * (a - c))) + f(f(y0 * (c * b)) * (b - c))\n    );\n    const min = f(\n      f(numerator / den) + f(f(f(pos * alpha) * pos) + f(pos * beta))\n    );\n    if (!Number.isFinite(min) || pos <= 0) continue;\n    while (peaks.length && peaks[peaks.length - 1].min >= min) peaks.pop();\n    peaks.push({ min, pos });\n  }\n  return peaks;\n}\nfunction createPitchDetector(rate) {\n  const f = Math.fround;\n  const fft = createFourier(1024);\n  const x = new Float32Array(512);\n  const forward = new Float64Array(1024);\n  const imag = new Float64Array(1024);\n  const reverse = new Float64Array(1024);\n  const reverseImag = new Float64Array(1024);\n  const power = new Float32Array(512);\n  const reversePower = new Float32Array(512);\n  const curve = new Float32Array(513);\n  const cdf = (value) => value <= 0 ? 0 : value >= 1 ? 1 : f(1 - (1 - value) ** 10);\n  return (frame) => {\n    let voiced = false;\n    for (let i = 0; i < 511; i++) {\n      x[i] = f(\n        f(f(frame[2 * i] * 0.25) + f(frame[2 * i + 1] * 0.5)) + f(frame[2 * i + 2] * 0.25)\n      );\n      if (x[i] !== 0) voiced = true;\n    }\n    if (!voiced) return [];\n    forward.fill(0);\n    reverse.fill(0);\n    imag.fill(0);\n    reverseImag.fill(0);\n    let left = 0;\n    let right = 0;\n    for (let i = 0; i < 512; i++) {\n      const a = x[i];\n      const b = x[511 - i];\n      forward[i] = a;\n      reverse[i] = b;\n      left = f(left + f(a * a));\n      right = f(right + f(b * b));\n      power[i] = left;\n      reversePower[i] = right;\n    }\n    fft(forward, imag);\n    fft(reverse, reverseImag);\n    for (let i = 0; i <= 512; i++) {\n      const a = f(forward[i]);\n      const b = f(imag[i]);\n      const c = f(reverse[i]);\n      const d = f(reverseImag[i]);\n      forward[i] = f(f(a * c) - f(b * d));\n      imag[i] = f(f(a * d) + f(b * c));\n      if (i > 0 && i < 512) {\n        forward[1024 - i] = forward[i];\n        imag[1024 - i] = -imag[i];\n      }\n    }\n    fft(forward, imag, true);\n    let total = 0;\n    curve[0] = 1;\n    for (let i = 1; i < 256; i++) {\n      const j = 511 - i;\n      const corr = f(forward[j]);\n      const delta = f(\n        f(f(power[j] + reversePower[j]) - f(corr + corr)) / (512 - i)\n      );\n      total = f(total + delta);\n      curve[i] = total === 0 ? 0 : f(f(i * delta) / total);\n    }\n    const candidates = findPitchValleys(curve);\n    const out = [];\n    for (let i = 0; i < candidates.length; i++) {\n      const peak = candidates[i];\n      const upper = candidates[i + 1]?.min ?? 1;\n      const weight = f(cdf(upper) - cdf(peak.min));\n      if (weight > 1e-8) {\n        const hz = f(rate * 0.5 / peak.pos);\n        if (hz > 20 && Number.isFinite(hz)) {\n          const note = f(\n            (f(Math.log(hz)) - Math.log(440)) / Math.log(2 ** (1 / 12)) + 69\n          );\n          if (Number.isFinite(note)) out.push({ note, weight });\n        }\n      }\n    }\n    return out.length > 4 ? out.filter((z) => z.weight > 1e-4) : out;\n  };\n}\nfunction createPitchTracker(rate) {\n  const f = Math.fround;\n  const detect = createPitchDetector(rate);\n  const history = [];\n  return (frame) => {\n    const obs = detect(frame);\n    const prev = history[history.length - 1] ?? [];\n    const voiced = [];\n    const background = /* @__PURE__ */ new Map();\n    let observedMass = 0;\n    for (const { note, weight } of obs) {\n      const score = f(f(0.9) * weight);\n      observedMass = f(observedMass + score);\n      let best = f(f(1e-7) * score);\n      let pred = -1;\n      for (let i = 0; i < prev.length; i++) {\n        const old = prev[i];\n        const trans = Math.max(\n          0,\n          f(f(f(2.1) - Math.abs(f(note - old.note))) / f(2.1))\n        );\n        const option = f(\n          f(f(score * old.probability) * f(old.voiced ? 0.99 : 0.01)) * trans\n        );\n        if (option > best) {\n          best = option;\n          pred = i;\n        }\n      }\n      voiced.push({ note, pred, probability: best, voiced: true });\n    }\n    const silence = f(f(f(1 - observedMass) / 200) * 0.5);\n    let processed = 0;\n    for (let i = 0; i < prev.length; i++) {\n      const old = prev[i];\n      const probability = f(\n        f(old.probability * f(old.voiced ? 0.01 : 0.99)) * silence\n      );\n      if (probability <= 1e-10) continue;\n      const key = Math.trunc(f(f(old.note * 3) + 0.5));\n      if (!background.has(key) || probability > background.get(key).probability) {\n        background.set(key, {\n          note: old.note,\n          pred: i,\n          probability,\n          voiced: false\n        });\n      }\n      if (++processed === 64) break;\n    }\n    const sorted = [...background.keys()].sort((a, b) => a - b).map((k) => background.get(k));\n    const notes = voiced.slice(0, 64);\n    let mass = 0;\n    for (const n of [...sorted, ...notes]) mass = f(mass + n.probability);\n    const active = mass ? [...notes, ...sorted] : [];\n    let winner;\n    for (const n of active) {\n      n.probability = f(n.probability / mass);\n      if (!winner || n.probability > winner.probability) winner = n;\n    }\n    history.push(active);\n    if (history.length > 4) history.shift();\n    if (history.length < 4) return -1;\n    for (let back = 2; back <= 4; back++) {\n      if (!winner || winner.pred < 0) return -1;\n      winner = history[history.length - back][winner.pred];\n    }\n    return winner?.voiced ? winner.note : -1;\n  };\n}\nfunction createWaveMarks() {\n  const f = Math.fround;\n  const history = new Float32Array(513);\n  const keep = f(1 - 1 / 4096);\n  let count = 0;\n  let first = 0;\n  let second = 0;\n  let prior = 0;\n  let sum = 0;\n  return (value) => {\n    first = f(f(keep * first) + value);\n    second = f(f(keep * second) + first);\n    const i = count % 513;\n    sum += f(second - history[i]);\n    history[i] = second;\n    count++;\n    if (count < 513) return 0;\n    if (count % 4096 === 0) {\n      sum = 0;\n      for (const v of history) sum += v;\n    }\n    const current = f(history[(i + 257) % 513] - f(sum / 513));\n    const mark = current > 0 && prior < 0;\n    prior = current;\n    return mark ? 1 : 0;\n  };\n}\nfunction createAlignedPitchChannel(window) {\n  const f = Math.fround;\n  const mark = createWaveMarks();\n  const signal = new Float32Array(2048);\n  const marks = new Uint8Array(2048);\n  const overlap = new Float32Array(1024);\n  const outputMarks = new Uint8Array(1024);\n  const previous = new Float32Array(512);\n  const stream = new Float32Array(8192);\n  const pending = new Float32Array(8192);\n  const denominators = [24, -6, 4, -6, 24];\n  let write = 0;\n  let written = -1;\n  let pos = 0;\n  let step = 1;\n  let at = 0;\n  let hop = 512;\n  let oldHop = 512;\n  function align(anchor) {\n    const first = outputMarks.indexOf(1);\n    if (first < 0 || marks[anchor + first & 2047]) return 0;\n    let best = -1024;\n    let offset = 0;\n    for (let d = 0; d < 768; d++) {\n      if (!marks[anchor + first + d & 2047]) continue;\n      let score = 0;\n      for (let k = 0; k < 512; k++) {\n        score = f(score + f(signal[write + k + d & 2047] * previous[k]));\n      }\n      if (score > best) {\n        best = score;\n        offset = d;\n      }\n    }\n    return offset;\n  }\n  function interpolate() {\n    const whole = Math.floor(pos);\n    const frac = pos - whole;\n    if (frac < 1e-6) return stream[whole - 2 & 8191];\n    if (frac > 0.999999) return stream[whole - 1 & 8191];\n    const t = frac + 2;\n    let sum = 0;\n    for (let j = 0; j < 5; j++) {\n      let product = 1;\n      for (let k = 0; k < 5; k++) if (k !== j) product *= t - k;\n      sum = f(\n        sum + f(f(product / denominators[j]) * stream[whole - 4 + j & 8191])\n      );\n    }\n    return sum;\n  }\n  return (value, ratio) => {\n    if (at === 0) {\n      oldHop = hop;\n      const safeRatio = Math.max(\n        0.5,\n        Math.min(2, Number.isFinite(ratio) ? ratio : 1)\n      );\n      hop = Math.max(\n        2,\n        Math.min(2048, Math.trunc(f(f(f(1 / safeRatio) * 512) + 0.5)))\n      );\n      step = 1 / f(hop / 512);\n    }\n    signal[write] = value;\n    marks[write] = mark(value);\n    write = write + 1 & 2047;\n    let y = pending[at];\n    if (hop !== oldHop) {\n      const mapped = f(f((oldHop - 1) * at) / (hop - 1));\n      const j = Math.trunc(mapped);\n      y = f(pending[j] + f(f(pending[j + 1] - pending[j]) * f(mapped - j)));\n    }\n    if (++at === hop) {\n      at = 0;\n      const anchor = write + 256 & 2047;\n      const offset = align(anchor);\n      for (let k = 0; k < 512; k++) {\n        previous[k] = signal[write + 512 + k + offset & 2047];\n      }\n      for (let k = 0; k < 1024; k++) {\n        overlap[k] = f(\n          overlap[k] + f(signal[write + k + offset & 2047] * window[k])\n        );\n        outputMarks[k] |= marks[anchor + k + offset & 2047];\n      }\n      for (let k = 0; k < 512; k++) {\n        written = written + 1 & 8191;\n        stream[written] = overlap[k];\n      }\n      for (let k = 0; k < hop; k++) {\n        pending[k] = interpolate();\n        pos += step;\n        if (pos >= 8192) pos -= 8192;\n      }\n      overlap.copyWithin(0, 512);\n      overlap.fill(0, 512);\n      outputMarks.copyWithin(0, 512);\n      outputMarks.fill(0, 512);\n    }\n    return Number.isFinite(y) ? y : 0;\n  };\n}\nfunction createPitchCorrector(rate, strength) {\n  const f = Math.fround;\n  const track = createPitchTracker(rate);\n  const window = new Float32Array(1024);\n  for (let i = 0; i < window.length; i++) {\n    window[i] = f(f(1 - f(Math.cos(f(f(i * f(2 * Math.PI)) / 1024)))) * 0.5);\n  }\n  const channels = [\n    createAlignedPitchChannel(window),\n    createAlignedPitchChannel(window)\n  ];\n  const analysis = new Float32Array(1024);\n  const scale = [-1, 0, 2, 4, 5, 7, 9, 11, 12];\n  const amount = f(strength < 0.25 ? 2.8 * strength : 0.6 + 0.4 * strength);\n  const time = f(1e3 - f(1e3 * amount));\n  const pole = time === 0 ? 0 : f(Math.exp(-1e3 / (time * rate / 1024)));\n  let fill = 0;\n  let count = 0;\n  let ratio = 1;\n  let progress = 0;\n  let prior = null;\n  function tune(note) {\n    if (note < 0) {\n      prior = null;\n      return 1;\n    }\n    const octave = 12 * Math.floor(note / 12);\n    let target = octave + scale[0];\n    for (const degree of scale) {\n      if (Math.abs(note - octave - degree) < Math.abs(note - target)) {\n        target = octave + degree;\n      }\n    }\n    if (pole > 0 && prior !== target) progress = 0;\n    progress = f(f(f(progress - 1) * pole) + 1);\n    prior = target;\n    const nextRatio = f(2 ** (f(f(target - note) * progress) / 12));\n    return Number.isFinite(nextRatio) ? nextRatio : 1;\n  }\n  return (src, dst) => {\n    for (let i = 0; i < src.length; i += 2) {\n      const inL = Number.isFinite(src[i]) ? src[i] : 0;\n      const inR = Number.isFinite(src[i + 1]) ? src[i + 1] : 0;\n      analysis[fill++] = f(f(inL + inR) * 0.5);\n      count++;\n      if (fill === 1024) {\n        const note = track(analysis);\n        if (count % 1024 === 0) ratio = tune(note);\n        analysis.copyWithin(0, 512);\n        fill = 512;\n      }\n      dst[i] = channels[0](inL, ratio);\n      dst[i + 1] = channels[1](inR, ratio);\n    }\n  };\n}\nfunction mount({ context, input, output, properties = {} }) {\n  const clamp = (v, lo, hi, fb) => {\n    const n = Number(v ?? fb);\n    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;\n  };\n  const strength = clamp(properties.strength, 0, 100, 100) / 100;\n  if (strength <= 1e-3) {\n    input.connect(output);\n    return;\n  }\n  const sr = context.sampleRate || 48e3;\n  const nyq = sr * 0.45;\n  const butterworthDb = 20 * Math.log10(Math.SQRT1_2);\n  const dspRate = 44100;\n  const correct = createPitchCorrector(dspRate, strength);\n  const autoTune = context.createDSP({\n    sampleRate: dspRate,\n    latencyFrames: 2050,\n    numberOfInputs: 1,\n    process([samples], out) {\n      correct(samples, out);\n    }\n  });\n  const presence = context.createBiquadFilter();\n  presence.type = \"peaking\";\n  presence.frequency.value = Math.min(2800, nyq);\n  presence.Q.value = 1.1;\n  presence.gain.value = 1.8 * strength;\n  const irDur = 0.85;\n  const irLen = Math.max(512, Math.floor(sr * irDur));\n  const irBuf = context.createBuffer(2, irLen, sr);\n  let seed = 1162626371;\n  const rand = () => {\n    seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;\n    return seed / 4294967296;\n  };\n  for (let ch = 0; ch < 2; ch++) {\n    const data = irBuf.getChannelData(ch);\n    const decay = ch === 0 ? 5.6 : 5.3;\n    let lp = 0;\n    for (let i = 0; i < irLen; i++) {\n      const t = i / sr;\n      const env = Math.min(1, t / 8e-3) * Math.exp(-t * decay);\n      const n = rand() * 2 - 1;\n      lp = lp * 0.35 + n * 0.65;\n      data[i] = lp * env * 0.045;\n    }\n    data[0] = 0;\n  }\n  const plate = context.createConvolver();\n  plate.normalize = false;\n  plate.buffer = irBuf;\n  const plateHp = context.createBiquadFilter();\n  plateHp.type = \"highpass\";\n  plateHp.frequency.value = Math.min(280, nyq);\n  plateHp.Q.value = butterworthDb;\n  const plateLp = context.createBiquadFilter();\n  plateLp.type = \"lowpass\";\n  plateLp.frequency.value = Math.min(7500, nyq);\n  plateLp.Q.value = butterworthDb;\n  const plateWet = context.createGain();\n  plateWet.gain.value = 0.2 * strength;\n  const directGain = context.createGain();\n  directGain.gain.value = 1.08;\n  const mixBus = context.createGain();\n  input.connect(autoTune).connect(presence);\n  presence.connect(directGain).connect(mixBus);\n  presence.connect(plateHp).connect(plate).connect(plateLp).connect(plateWet).connect(mixBus);\n  const limiter = context.createDynamicsCompressor();\n  limiter.threshold.value = -2;\n  limiter.knee.value = 3;\n  limiter.ratio.value = 10;\n  limiter.attack.value = 2e-3;\n  limiter.release.value = 0.06;\n  mixBus.connect(limiter).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Real-time pitch-tracking hard-tuned synth vocal with scale quantization and crisp studio plate reverb.",
+      "id": "builtin:audio-effect-electronic-voice",
+      "name": "Electronic Voice",
+      "properties": [
+        {
+          "key": "strength",
+          "label": "Strength",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 100
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/equalizer.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const enabled = (key, fallback) => typeof properties[key] === \"boolean\" ? properties[key] : fallback;\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  let tail = input;\n  const append = (key, fallback, type, frequency, q = 0.707, db = 0) => {\n    if (enabled(key, fallback)) {\n      tail = tail.connect(filter(type, frequency, q, db));\n    }\n  };\n  append(\n    \"highPassEnabled\",\n    false,\n    \"highpass\",\n    value(\"highPassFrequency\", 80, 20, 2e4),\n    Math.SQRT1_2\n  );\n  append(\n    \"lowEnabled\",\n    true,\n    \"lowshelf\",\n    value(\"lowFrequency\", 150, 20, 1e3),\n    0.707,\n    value(\"low\", 0, -24, 24)\n  );\n  append(\n    \"midEnabled\",\n    true,\n    \"peaking\",\n    value(\"midFrequency\", 1500, 100, 12e3),\n    value(\"q\", 1, 0.1, 10),\n    value(\"mid\", 0, -24, 24)\n  );\n  append(\n    \"mid2Enabled\",\n    false,\n    \"peaking\",\n    value(\"mid2Frequency\", 3e3, 20, 2e4),\n    value(\"mid2Q\", 1, 0.1, 10),\n    value(\"mid2\", 0, -24, 24)\n  );\n  append(\n    \"highEnabled\",\n    true,\n    \"highshelf\",\n    value(\"highFrequency\", 6e3, 1e3, 2e4),\n    0.707,\n    value(\"high\", 0, -24, 24)\n  );\n  append(\n    \"lowPassEnabled\",\n    false,\n    \"lowpass\",\n    value(\"lowPassFrequency\", 12e3, 20, 2e4),\n    Math.SQRT1_2\n  );\n  tail.connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Shape audio with six fixed bands: high-pass, low shelf, two mid bells, high shelf and low-pass.",
+      "id": "builtin:audio-effect-equalizer",
+      "name": "Equalizer",
+      "properties": [
+        {
+          "key": "highPassEnabled",
+          "label": "High-pass Enabled",
+          "defaultValue": false,
+          "type": "boolean"
+        },
+        {
+          "key": "highPassFrequency",
+          "label": "High-pass Frequency (Hz)",
+          "max": 20000,
+          "min": 20,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 80
+        },
+        {
+          "key": "lowEnabled",
+          "label": "Low Enabled",
+          "defaultValue": true,
+          "type": "boolean"
+        },
+        {
+          "key": "low",
+          "label": "Low Gain (dB)",
+          "max": 24,
+          "min": -24,
+          "step": 0.5,
+          "type": "number",
+          "defaultValue": 0
+        },
+        {
+          "key": "lowFrequency",
+          "label": "Low Frequency (Hz)",
+          "max": 1000,
+          "min": 20,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 150
+        },
+        {
+          "key": "midEnabled",
+          "label": "Mid Enabled",
+          "defaultValue": true,
+          "type": "boolean"
+        },
+        {
+          "key": "mid",
+          "label": "Mid Gain (dB)",
+          "max": 24,
+          "min": -24,
+          "step": 0.5,
+          "type": "number",
+          "defaultValue": 0
+        },
+        {
+          "key": "midFrequency",
+          "label": "Mid Frequency (Hz)",
+          "max": 12000,
+          "min": 100,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 1500
+        },
+        {
+          "key": "q",
+          "label": "Mid Q",
+          "max": 10,
+          "min": 0.1,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 1
+        },
+        {
+          "key": "mid2Enabled",
+          "label": "Mid 2 Enabled",
+          "defaultValue": false,
+          "type": "boolean"
+        },
+        {
+          "key": "mid2Frequency",
+          "label": "Mid 2 Frequency (Hz)",
+          "max": 20000,
+          "min": 20,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 3000
+        },
+        {
+          "key": "mid2",
+          "label": "Mid 2 Gain (dB)",
+          "max": 24,
+          "min": -24,
+          "step": 0.5,
+          "type": "number",
+          "defaultValue": 0
+        },
+        {
+          "key": "mid2Q",
+          "label": "Mid 2 Q",
+          "max": 10,
+          "min": 0.1,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 1
+        },
+        {
+          "key": "highEnabled",
+          "label": "High Enabled",
+          "defaultValue": true,
+          "type": "boolean"
+        },
+        {
+          "key": "high",
+          "label": "High Gain (dB)",
+          "max": 24,
+          "min": -24,
+          "step": 0.5,
+          "type": "number",
+          "defaultValue": 0
+        },
+        {
+          "key": "highFrequency",
+          "label": "High Frequency (Hz)",
+          "max": 20000,
+          "min": 1000,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 6000
+        },
+        {
+          "key": "lowPassEnabled",
+          "label": "Low-pass Enabled",
+          "defaultValue": false,
+          "type": "boolean"
+        },
+        {
+          "key": "lowPassFrequency",
+          "label": "Low-pass Frequency (Hz)",
+          "max": 20000,
+          "min": 20,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 12000
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/flanger.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  const delay = context.createDelay(0.05);\n  delay.delayTime.value = 3e-3;\n  const oscillator = context.createOscillator();\n  oscillator.frequency.value = value(\"rate\", 0.8, 0.05, 5);\n  oscillator.connect(gain(value(\"depth\", 2, 0, 2) / 1e3)).connect(delay.delayTime);\n  oscillator.start(0);\n  input.connect(delay);\n  delay.connect(gain(value(\"feedback\", 0.4, 0, 0.8))).connect(delay);\n  mix(delay);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Modulated delay with adjustable rate, depth, feedback and mix.",
+      "id": "builtin:audio-effect-flanger",
+      "name": "Flanger",
+      "properties": [
+        {
+          "key": "rate",
+          "label": "Rate (Hz)",
+          "max": 5,
+          "min": 0.05,
+          "step": 0.05,
+          "type": "number",
+          "defaultValue": 0.8
+        },
+        {
+          "key": "depth",
+          "label": "Depth (ms)",
+          "max": 2,
+          "min": 0,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 2
+        },
+        {
+          "key": "feedback",
+          "label": "Feedback",
+          "max": 0.8,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.4
+        },
+        {
+          "key": "mix",
+          "label": "Wet Mix",
+          "max": 1,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.5
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/gain.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  input.connect(gain(10 ** (value(\"gain\", 0, -60, 24) / 20))).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Adjust signal level within an effect chain.",
+      "id": "builtin:audio-effect-gain",
+      "name": "Gain",
+      "properties": [
+        {
+          "key": "gain",
+          "label": "Gain (dB)",
+          "max": 24,
+          "min": -60,
+          "step": 0.5,
+          "type": "number",
+          "defaultValue": 0
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "",
+      "runtime": {
+        "kind": "ffmpeg",
+        "filter": "agate"
+      },
+      "description": "Reduce low-level noise during pauses with stereo-linked downward expansion. Noise remains while the gate is open.",
+      "id": "builtin:audio-effect-gate",
+      "name": "Noise Gate",
+      "properties": [
+        {
+          "key": "thresholdDb",
+          "label": "Threshold (dBFS)",
+          "max": 0,
+          "min": -80,
+          "step": 1,
+          "type": "number",
+          "defaultValue": -35
+        },
+        {
+          "key": "maxReductionDb",
+          "label": "Maximum reduction (dB)",
+          "max": 80,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 24
+        },
+        {
+          "key": "ratio",
+          "label": "Expansion ratio",
+          "max": 20,
+          "min": 1,
+          "step": 0.5,
+          "type": "number",
+          "defaultValue": 4
+        },
+        {
+          "key": "attackMs",
+          "label": "Attack (ms)",
+          "max": 1000,
+          "min": 0.01,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 5
+        },
+        {
+          "key": "releaseMs",
+          "label": "Release (ms)",
+          "max": 3000,
+          "min": 0.01,
+          "step": 10,
+          "type": "number",
+          "defaultValue": 200
+        },
+        {
+          "key": "knee",
+          "label": "Knee",
+          "max": 8,
+          "min": 1,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 2.828427125
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/gramophone.ts\nfunction mount({ context, input, output, properties = {} }) {\n  const clamp = (v, lo, hi, fb) => {\n    const n = Number(v ?? fb);\n    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;\n  };\n  const strength = clamp(properties.strength, 0, 100, 100) / 100;\n  const sr = context.sampleRate || 48e3;\n  const nyq = sr * 0.45;\n  const butterworthDb = 20 * Math.log10(Math.SQRT1_2);\n  const biquad = (type, freq, q, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(freq, nyq);\n    node.Q.value = q;\n    node.gain.value = db;\n    return node;\n  };\n  const hp1 = biquad(\"highpass\", 480, butterworthDb);\n  const hp2 = biquad(\"highpass\", 480, butterworthDb);\n  const hornPeak = biquad(\"peaking\", 1450, 1.45, 7.5);\n  const upperFormant = biquad(\"peaking\", 2350, 2, 2.8);\n  const lp1 = biquad(\"lowpass\", 3100, -1.5);\n  const lp2 = biquad(\"lowpass\", 3100, butterworthDb);\n  const shaper = context.createWaveShaper();\n  const nCurve = 1025;\n  const curve = new Float32Array(nCurve);\n  const drive = 2.1;\n  const norm = Math.tanh(drive);\n  for (let i = 0; i < nCurve; i++) {\n    const x = i * 2 / (nCurve - 1) - 1;\n    curve[i] = Math.tanh((x + 0.08 * x * x) * drive) / norm;\n  }\n  shaper.curve = curve;\n  shaper.oversample = \"2x\";\n  const hornLen = Math.max(256, Math.floor(sr * 0.07));\n  const hornBuf = context.createBuffer(2, hornLen, sr);\n  let seed = 1196573005;\n  const rand = () => {\n    seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;\n    return seed / 4294967296;\n  };\n  for (let ch = 0; ch < 2; ch++) {\n    const data = hornBuf.getChannelData(ch);\n    let lp = 0;\n    for (let i = 0; i < hornLen; i++) {\n      const t = i / sr;\n      const env = Math.exp(-t * 58);\n      const tone = Math.sin(2 * Math.PI * 1450 * t + ch * 0.25) * 0.35 + Math.sin(2 * Math.PI * 2280 * t + ch * 0.4) * 0.15;\n      const noise = (rand() * 2 - 1) * 0.55;\n      lp = lp * 0.45 + (tone + noise) * 0.55;\n      data[i] = lp * env * 0.11;\n    }\n    data[0] = 0;\n  }\n  const hornConvolver = context.createConvolver();\n  hornConvolver.normalize = false;\n  hornConvolver.buffer = hornBuf;\n  const hornWet = context.createGain();\n  hornWet.gain.value = 0.24;\n  const hornDirect = context.createGain();\n  hornDirect.gain.value = 0.92;\n  const hornSum = context.createGain();\n  const comp = context.createDynamicsCompressor();\n  comp.threshold.value = -22;\n  comp.knee.value = 10;\n  comp.ratio.value = 4;\n  comp.attack.value = 5e-3;\n  comp.release.value = 0.1;\n  const wetMakeup = context.createGain();\n  wetMakeup.gain.value = 0.62;\n  const wetGain = context.createGain();\n  wetGain.gain.value = strength;\n  const dryGain = context.createGain();\n  dryGain.gain.value = 1 - strength;\n  const mixBus = context.createGain();\n  input.connect(hp1).connect(hp2).connect(hornPeak).connect(upperFormant).connect(shaper).connect(lp1).connect(lp2);\n  lp2.connect(hornDirect).connect(hornSum);\n  lp2.connect(hornConvolver).connect(hornWet).connect(hornSum);\n  hornSum.connect(comp).connect(wetMakeup).connect(wetGain).connect(mixBus);\n  input.connect(dryGain).connect(mixBus);\n  if (strength > 0.01) {\n    const airLen = Math.floor(sr * 6);\n    const airBuf = context.createBuffer(2, airLen, sr);\n    for (let ch = 0; ch < 2; ch++) {\n      const data = airBuf.getChannelData(ch);\n      let b0 = 0;\n      let b1 = 0;\n      for (let i = 0; i < airLen; i++) {\n        const w = rand() * 2 - 1;\n        b0 = 0.99 * b0 + w * 0.035;\n        b1 = 0.92 * b1 + w * 0.06;\n        data[i] = (b0 + b1) * 0.025;\n      }\n      const fade = Math.min(1024, Math.floor(airLen / 8));\n      for (let i = 0; i < fade; i++) {\n        const t = i / fade;\n        data[i] = data[i] * t + data[airLen - fade + i] * (1 - t);\n      }\n    }\n    const airSrc = context.createBufferSource();\n    airSrc.buffer = airBuf;\n    airSrc.loop = true;\n    const airBp = biquad(\"bandpass\", 1700, 1.1);\n    const airGain = context.createGain();\n    airGain.gain.value = 0.095 * strength;\n    airSrc.connect(airBp).connect(airGain).connect(mixBus);\n    airSrc.start(0);\n  }\n  const limiter = context.createDynamicsCompressor();\n  limiter.threshold.value = -2;\n  limiter.knee.value = 3;\n  limiter.ratio.value = 12;\n  limiter.attack.value = 2e-3;\n  limiter.release.value = 0.06;\n  mixBus.connect(limiter).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Antique acoustic brass-horn gramophone with narrow mid resonance, warm shellac saturation, and gentle horn air.",
+      "id": "builtin:audio-effect-gramophone",
+      "name": "Gramophone",
+      "properties": [
+        {
+          "key": "strength",
+          "label": "Strength",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 100
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/hall.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  const pre = context.createDelay(0.1);\n  pre.delayTime.value = value(\"preDelay\", 15, 0, 100) / 1e3;\n  input.connect(pre);\n  const wet = gain(1);\n  const decay = value(\"decay\", 1.5, 0.1, 6);\n  for (const [index, seconds] of [\n    0.0297,\n    0.0371,\n    0.0411,\n    0.0437,\n    0.0531,\n    0.0617\n  ].entries()) {\n    const delay = context.createDelay(0.1);\n    delay.delayTime.value = seconds;\n    const feedback = gain(10 ** (-3 * seconds / decay));\n    pre.connect(delay);\n    delay.connect(filter(\"lowpass\", value(\"damping\", 5e3, 500, 16e3))).connect(feedback).connect(delay);\n    const pan = context.createStereoPanner();\n    pan.pan.value = index % 2 ? 0.7 : -0.7;\n    delay.connect(gain(1 / 6)).connect(pan).connect(wet);\n  }\n  mix(wet);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Longer, darker hall ambience.",
+      "id": "builtin:audio-effect-hall",
+      "name": "Hall",
+      "properties": [
+        {
+          "key": "decay",
+          "label": "Decay (seconds)",
+          "max": 6,
+          "min": 0.1,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 3
+        },
+        {
+          "key": "preDelay",
+          "label": "Pre-delay (ms)",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 30
+        },
+        {
+          "key": "damping",
+          "label": "Damping Cutoff (Hz)",
+          "max": 16000,
+          "min": 500,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 3500
+        },
+        {
+          "key": "mix",
+          "label": "Wet Mix",
+          "max": 1,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.3
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/high-pass.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  input.connect(\n    filter(\n      \"highpass\",\n      value(\"frequency\", 80, 20, 2e4),\n      value(\"q\", 0.707, 0.1, 10)\n    )\n  ).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "A 12 dB/octave filter with adjustable cutoff and resonance.",
+      "id": "builtin:audio-effect-high-pass",
+      "name": "High-pass Filter",
+      "properties": [
+        {
+          "key": "frequency",
+          "label": "Cutoff (Hz)",
+          "max": 20000,
+          "min": 20,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 80
+        },
+        {
+          "key": "q",
+          "label": "Resonance (Q)",
+          "max": 10,
+          "min": 0.1,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.707
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "",
+      "runtime": {
+        "kind": "ffmpeg",
+        "filter": "alimiter"
+      },
+      "description": "Control sudden peaks with stereo-linked lookahead limiting. The ceiling limits sample peaks; automatic makeup gain is disabled.",
+      "id": "builtin:audio-effect-limiter",
+      "name": "Limiter",
+      "properties": [
+        {
+          "key": "inputGainDb",
+          "label": "Input gain (dB)",
+          "max": 24,
+          "min": -24,
+          "step": 0.5,
+          "type": "number",
+          "defaultValue": 0
+        },
+        {
+          "key": "ceilingDb",
+          "label": "Ceiling (dBFS)",
+          "max": 0,
+          "min": -24,
+          "step": 0.5,
+          "type": "number",
+          "defaultValue": -1
+        },
+        {
+          "key": "attackMs",
+          "label": "Lookahead / attack (ms)",
+          "max": 80,
+          "min": 0.1,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 5
+        },
+        {
+          "key": "releaseMs",
+          "label": "Release (ms)",
+          "max": 8000,
+          "min": 1,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 50
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/lofi.ts\nfunction mount({ context, input, output, properties = {} }) {\n  const clamp = (v, lo, hi, fb) => {\n    const n = Number(v ?? fb);\n    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;\n  };\n  const strength = clamp(properties.strength, 0, 100, 100) / 100;\n  const sr = context.sampleRate || 48e3;\n  const nyq = sr * 0.45;\n  const butterworthDb = 20 * Math.log10(Math.SQRT1_2);\n  const biquad = (type, freq, q, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(freq, nyq);\n    node.Q.value = q;\n    node.gain.value = db;\n    return node;\n  };\n  const hp = biquad(\"highpass\", 280, -2.5);\n  const warmMid = biquad(\"peaking\", 1050, 0.85, 2.5);\n  const lp = biquad(\"lowpass\", 3800, 0.8);\n  const lpTail = biquad(\"lowpass\", 4400, butterworthDb);\n  const shaper = context.createWaveShaper();\n  const nCurve = 4097;\n  const curve = new Float32Array(nCurve);\n  const threshold = 0.032;\n  const drive = 2.4;\n  const norm = Math.tanh(drive);\n  for (let i = 0; i < nCurve; i++) {\n    const x = i * 2 / (nCurve - 1) - 1;\n    const ax = Math.abs(x);\n    const knee = ax <= threshold ? ax * ax / (4 * threshold) : ax - threshold * 0.75;\n    const crossed = Math.sign(x) * knee / (1 - threshold * 0.75);\n    curve[i] = Math.tanh((crossed + 0.07 * crossed * crossed) * drive) / norm;\n  }\n  shaper.curve = curve;\n  shaper.oversample = \"2x\";\n  const cleanBlend = context.createGain();\n  cleanBlend.gain.value = 0.42;\n  const crunchBlend = context.createGain();\n  crunchBlend.gain.value = 0.58;\n  const crunchBus = context.createGain();\n  const split = context.createChannelSplitter(2);\n  const merge = context.createChannelMerger(2);\n  const lfoL = context.createOscillator();\n  lfoL.type = \"sine\";\n  lfoL.frequency.value = 2.8;\n  const lfoR = context.createOscillator();\n  lfoR.type = \"sine\";\n  lfoR.frequency.value = 2.95;\n  const depthL = context.createGain();\n  depthL.gain.value = 65e-5;\n  const depthR = context.createGain();\n  depthR.gain.value = -65e-5;\n  const delayL = context.createDelay(0.02);\n  delayL.delayTime.value = 34e-4;\n  const delayR = context.createDelay(0.02);\n  delayR.delayTime.value = 42e-4;\n  lfoL.connect(depthL).connect(delayL.delayTime);\n  lfoR.connect(depthR).connect(delayR.delayTime);\n  lfoL.start(0);\n  lfoR.start(0);\n  const directL = context.createGain();\n  directL.gain.value = 0.78;\n  const directR = context.createGain();\n  directR.gain.value = 0.78;\n  const wetL = context.createGain();\n  wetL.gain.value = 0.28;\n  const wetR = context.createGain();\n  wetR.gain.value = 0.28;\n  const sumL = context.createGain();\n  const sumR = context.createGain();\n  const comp = context.createDynamicsCompressor();\n  comp.threshold.value = -20;\n  comp.knee.value = 10;\n  comp.ratio.value = 3.2;\n  comp.attack.value = 8e-3;\n  comp.release.value = 0.12;\n  const wetMakeup = context.createGain();\n  wetMakeup.gain.value = 1.1;\n  const wetGain = context.createGain();\n  wetGain.gain.value = strength;\n  const dryGain = context.createGain();\n  dryGain.gain.value = 1 - strength;\n  const mixBus = context.createGain();\n  input.connect(hp).connect(warmMid).connect(lp);\n  lp.connect(cleanBlend).connect(crunchBus);\n  lp.connect(shaper).connect(crunchBlend).connect(crunchBus);\n  crunchBus.connect(lpTail).connect(split);\n  split.connect(directL, 0);\n  split.connect(delayL, 0);\n  directL.connect(sumL);\n  delayL.connect(wetL).connect(sumL);\n  sumL.connect(merge, 0, 0);\n  split.connect(directR, 1);\n  split.connect(delayR, 1);\n  directR.connect(sumR);\n  delayR.connect(wetR).connect(sumR);\n  sumR.connect(merge, 0, 1);\n  merge.connect(comp).connect(wetMakeup).connect(wetGain).connect(mixBus);\n  input.connect(dryGain).connect(mixBus);\n  const limiter = context.createDynamicsCompressor();\n  limiter.threshold.value = -2;\n  limiter.knee.value = 3;\n  limiter.ratio.value = 12;\n  limiter.attack.value = 2e-3;\n  limiter.release.value = 0.06;\n  mixBus.connect(limiter).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Warm lo-fi voice crunch with band-limited tone, soft crossover distortion, and subtle stereo chorus shimmer.",
+      "id": "builtin:audio-effect-lofi",
+      "name": "Lo-Fi",
+      "properties": [
+        {
+          "key": "strength",
+          "label": "Strength",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 100
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/low-pass.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  input.connect(\n    filter(\n      \"lowpass\",\n      value(\"frequency\", 8e3, 20, 2e4),\n      value(\"q\", 0.707, 0.1, 10)\n    )\n  ).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "A 12 dB/octave filter with adjustable cutoff and resonance.",
+      "id": "builtin:audio-effect-low-pass",
+      "name": "Low-pass Filter",
+      "properties": [
+        {
+          "key": "frequency",
+          "label": "Cutoff (Hz)",
+          "max": 20000,
+          "min": 20,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 8000
+        },
+        {
+          "key": "q",
+          "label": "Resonance (Q)",
+          "max": 10,
+          "min": 0.1,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.707
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/megaphone.ts\nfunction mount({ context, input, output, properties = {} }) {\n  const clamp = (v, lo, hi, fb) => {\n    const n = Number(v ?? fb);\n    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;\n  };\n  const strength = clamp(properties.strength, 0, 100, 100) / 100;\n  const sr = context.sampleRate || 48e3;\n  const nyq = sr * 0.45;\n  const butterworthDb = 20 * Math.log10(Math.SQRT1_2);\n  const biquad = (type, freq, q, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(freq, nyq);\n    node.Q.value = q;\n    node.gain.value = db;\n    return node;\n  };\n  const hp1 = biquad(\"highpass\", 550, -1.5);\n  const hp2 = biquad(\"highpass\", 550, butterworthDb);\n  const lowCut = biquad(\"peaking\", 220, 1.1, -12);\n  const hornMid = biquad(\"peaking\", 1850, 1.8, 9);\n  const hornEdge = biquad(\"peaking\", 3300, 2.3, 5);\n  const hornLp = biquad(\"lowpass\", 4600, butterworthDb);\n  const preDrive = context.createGain();\n  preDrive.gain.value = 1.8;\n  const shaper = context.createWaveShaper();\n  const nCurve = 1025;\n  const curve = new Float32Array(nCurve);\n  const drive = 3.8;\n  const norm = Math.tanh(drive);\n  for (let i = 0; i < nCurve; i++) {\n    const x = i * 2 / (nCurve - 1) - 1;\n    curve[i] = Math.tanh((x + 0.12 * x * x) * drive) / norm;\n  }\n  shaper.curve = curve;\n  shaper.oversample = \"2x\";\n  const comp = context.createDynamicsCompressor();\n  comp.threshold.value = -26;\n  comp.knee.value = 6;\n  comp.ratio.value = 6.5;\n  comp.attack.value = 2e-3;\n  comp.release.value = 0.065;\n  const postPresence = biquad(\"peaking\", 1950, 1.5, 2.5);\n  const wetMakeup = context.createGain();\n  wetMakeup.gain.value = 0.43;\n  const wetGain = context.createGain();\n  wetGain.gain.value = strength;\n  const dryGain = context.createGain();\n  dryGain.gain.value = 1 - strength;\n  const mixBus = context.createGain();\n  input.connect(hp1).connect(hp2).connect(lowCut).connect(hornMid).connect(hornEdge).connect(preDrive).connect(shaper).connect(hornLp).connect(comp).connect(postPresence).connect(wetMakeup).connect(wetGain).connect(mixBus);\n  input.connect(dryGain).connect(mixBus);\n  const limiter = context.createDynamicsCompressor();\n  limiter.threshold.value = -2;\n  limiter.knee.value = 3;\n  limiter.ratio.value = 14;\n  limiter.attack.value = 15e-4;\n  limiter.release.value = 0.055;\n  mixBus.connect(limiter).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Punchy handheld bullhorn with steep high-pass, resonant mid projection, crisp horn saturation, and fast compression.",
+      "id": "builtin:audio-effect-megaphone",
+      "name": "Megaphone",
+      "properties": [
+        {
+          "key": "strength",
+          "label": "Strength",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 100
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/pan.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  const pan = context.createStereoPanner();\n  pan.pan.value = value(\"pan\", 0, -1, 1);\n  input.connect(pan).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Position audio between the left and right channels.",
+      "id": "builtin:audio-effect-pan",
+      "name": "Pan",
+      "properties": [
+        {
+          "key": "pan",
+          "label": "Pan (Left / Right)",
+          "max": 1,
+          "min": -1,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/phaser.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  const oscillator = context.createOscillator();\n  oscillator.frequency.value = value(\"rate\", 0.5, 0.05, 5);\n  const modulation = gain(value(\"depth\", 1, 0, 2) * 1200);\n  oscillator.connect(modulation);\n  let tail = input;\n  for (let i = 0; i < 6; i++) {\n    const stage = filter(\"allpass\", value(\"frequency\", 1e3, 100, 5e3), 0.5);\n    modulation.connect(stage.detune);\n    tail.connect(stage);\n    tail = stage;\n  }\n  oscillator.start(0);\n  mix(tail);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Six modulated all-pass stages produce a sweeping phase effect.",
+      "id": "builtin:audio-effect-phaser",
+      "name": "Phaser",
+      "properties": [
+        {
+          "key": "rate",
+          "label": "Rate (Hz)",
+          "max": 5,
+          "min": 0.05,
+          "step": 0.05,
+          "type": "number",
+          "defaultValue": 0.5
+        },
+        {
+          "key": "frequency",
+          "label": "Center Frequency (Hz)",
+          "max": 5000,
+          "min": 100,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 1000
+        },
+        {
+          "key": "depth",
+          "label": "Depth (octaves)",
+          "max": 2,
+          "min": 0,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 1
+        },
+        {
+          "key": "mix",
+          "label": "Wet Mix",
+          "max": 1,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.5
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/reverb.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  const pre = context.createDelay(0.1);\n  pre.delayTime.value = value(\"preDelay\", 15, 0, 100) / 1e3;\n  input.connect(pre);\n  const wet = gain(1);\n  const decay = value(\"decay\", 1.5, 0.1, 6);\n  for (const [index, seconds] of [\n    0.0297,\n    0.0371,\n    0.0411,\n    0.0437,\n    0.0531,\n    0.0617\n  ].entries()) {\n    const delay = context.createDelay(0.1);\n    delay.delayTime.value = seconds;\n    const feedback = gain(10 ** (-3 * seconds / decay));\n    pre.connect(delay);\n    delay.connect(filter(\"lowpass\", value(\"damping\", 5e3, 500, 16e3))).connect(feedback).connect(delay);\n    const pan = context.createStereoPanner();\n    pan.pan.value = index % 2 ? 0.7 : -0.7;\n    delay.connect(gain(1 / 6)).connect(pan).connect(wet);\n  }\n  mix(wet);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Algorithmic stereo room reverb with decay, damping and pre-delay.",
+      "id": "builtin:audio-effect-reverb",
+      "name": "Reverb",
+      "properties": [
+        {
+          "key": "decay",
+          "label": "Decay (seconds)",
+          "max": 6,
+          "min": 0.1,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 1.5
+        },
+        {
+          "key": "preDelay",
+          "label": "Pre-delay (ms)",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 15
+        },
+        {
+          "key": "damping",
+          "label": "Damping Cutoff (Hz)",
+          "max": 16000,
+          "min": 500,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 5000
+        },
+        {
+          "key": "mix",
+          "label": "Wet Mix",
+          "max": 1,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.25
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/small-room.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  const pre = context.createDelay(0.1);\n  pre.delayTime.value = value(\"preDelay\", 15, 0, 100) / 1e3;\n  input.connect(pre);\n  const wet = gain(1);\n  const decay = value(\"decay\", 1.5, 0.1, 6);\n  for (const [index, seconds] of [\n    0.0297,\n    0.0371,\n    0.0411,\n    0.0437,\n    0.0531,\n    0.0617\n  ].entries()) {\n    const delay = context.createDelay(0.1);\n    delay.delayTime.value = seconds;\n    const feedback = gain(10 ** (-3 * seconds / decay));\n    pre.connect(delay);\n    delay.connect(filter(\"lowpass\", value(\"damping\", 5e3, 500, 16e3))).connect(feedback).connect(delay);\n    const pan = context.createStereoPanner();\n    pan.pan.value = index % 2 ? 0.7 : -0.7;\n    delay.connect(gain(1 / 6)).connect(pan).connect(wet);\n  }\n  mix(wet);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Short, subtle room ambience.",
+      "id": "builtin:audio-effect-small-room",
+      "name": "Small Room",
+      "properties": [
+        {
+          "key": "decay",
+          "label": "Decay (seconds)",
+          "max": 6,
+          "min": 0.1,
+          "step": 0.1,
+          "type": "number",
+          "defaultValue": 0.5
+        },
+        {
+          "key": "preDelay",
+          "label": "Pre-delay (ms)",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 8
+        },
+        {
+          "key": "damping",
+          "label": "Damping Cutoff (Hz)",
+          "max": 16000,
+          "min": 500,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 6500
+        },
+        {
+          "key": "mix",
+          "label": "Wet Mix",
+          "max": 1,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.15
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/stereo-echo.ts\nfunction mount({ context, input, output, properties = {} }) {\n  const clamp = (v, lo, hi, fb) => {\n    const n = Number(v ?? fb);\n    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;\n  };\n  const strength = clamp(properties.strength, 0, 100, 80) / 100;\n  const quantity = clamp(properties.quantity, 0, 100, 75) / 100;\n  const sr = context.sampleRate || 48e3;\n  const nyq = sr * 0.45;\n  const butterworthDb = 20 * Math.log10(Math.SQRT1_2);\n  const biquad = (type, freq, q = butterworthDb, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(freq, nyq);\n    node.Q.value = q;\n    node.gain.value = db;\n    return node;\n  };\n  const echoDelay = context.createDelay(1);\n  echoDelay.delayTime.value = 0.25;\n  const fbHp = biquad(\"highpass\", 180);\n  const fbLp = biquad(\"lowpass\", 4200);\n  const fbGain = context.createGain();\n  fbGain.gain.value = 0.08 + 0.56 * quantity;\n  input.connect(echoDelay);\n  echoDelay.connect(fbHp).connect(fbLp).connect(fbGain).connect(echoDelay);\n  const split = context.createChannelSplitter(2);\n  const merge = context.createChannelMerger(2);\n  const echoRightSpread = context.createDelay(0.05);\n  echoRightSpread.delayTime.value = 0.011;\n  fbLp.connect(split);\n  split.connect(merge, 0, 0);\n  split.connect(echoRightSpread, 1);\n  echoRightSpread.connect(merge, 0, 1);\n  const echoWet = context.createGain();\n  echoWet.gain.value = 0.62 * strength;\n  const dryGain = context.createGain();\n  dryGain.gain.value = 0.92;\n  const echoedBus = context.createGain();\n  input.connect(dryGain).connect(echoedBus);\n  merge.connect(echoWet).connect(echoedBus);\n  const roomBus = context.createGain();\n  echoedBus.connect(roomBus);\n  const taps = [\n    { time: 0.014, pan: -0.65, gain: 0.14 },\n    { time: 0.023, pan: 0.68, gain: 0.12 },\n    { time: 0.037, pan: -0.52, gain: 0.095 },\n    { time: 0.051, pan: 0.56, gain: 0.08 }\n  ];\n  const roomSend = biquad(\"lowpass\", 5200);\n  const roomLevel = context.createGain();\n  roomLevel.gain.value = strength;\n  echoedBus.connect(roomSend).connect(roomLevel);\n  for (const tap of taps) {\n    const d = context.createDelay(0.1);\n    d.delayTime.value = tap.time;\n    const g = context.createGain();\n    g.gain.value = tap.gain;\n    const p = context.createStereoPanner();\n    p.pan.value = tap.pan;\n    roomLevel.connect(d).connect(g).connect(p).connect(roomBus);\n  }\n  const limiter = context.createDynamicsCompressor();\n  limiter.threshold.value = -2;\n  limiter.knee.value = 3;\n  limiter.ratio.value = 10;\n  limiter.attack.value = 2e-3;\n  limiter.release.value = 0.07;\n  roomBus.connect(limiter).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Musical 250 ms rhythmic repeating echo with damped feedback and subtle 4-tap early stereo room reflections.",
+      "id": "builtin:audio-effect-stereo-echo",
+      "name": "Stereo Echo",
+      "properties": [
+        {
+          "key": "strength",
+          "label": "Strength",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 80
+        },
+        {
+          "key": "quantity",
+          "label": "Repeats",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 75
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/subtle-echo.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  const delay = context.createDelay(2);\n  delay.delayTime.value = value(\"time\", 250, 1, 2e3) / 1e3;\n  input.connect(delay);\n  delay.connect(filter(\"lowpass\", value(\"damping\", 6e3, 200, 2e4))).connect(gain(value(\"feedback\", 0.3, 0, 0.85))).connect(delay);\n  mix(delay);\n}\nexport {\n  mount as default\n};\n",
+      "description": "A quiet, short echo.",
+      "id": "builtin:audio-effect-subtle-echo",
+      "name": "Subtle Echo",
+      "properties": [
+        {
+          "key": "time",
+          "label": "Delay (ms)",
+          "max": 2000,
+          "min": 1,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 120
+        },
+        {
+          "key": "feedback",
+          "label": "Feedback",
+          "max": 0.85,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.15
+        },
+        {
+          "key": "damping",
+          "label": "Feedback Low-pass (Hz)",
+          "max": 20000,
+          "min": 200,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 6000
+        },
+        {
+          "key": "mix",
+          "label": "Wet Mix",
+          "max": 1,
+          "min": 0,
+          "step": 0.01,
+          "type": "number",
+          "defaultValue": 0.12
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/surround-echo.ts\nfunction mount({ context, input, output, properties = {} }) {\n  const clamp = (v, lo, hi, fb) => {\n    const n = Number(v ?? fb);\n    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;\n  };\n  const strength = clamp(properties.strength, 0, 100, 100) / 100;\n  const sr = context.sampleRate || 48e3;\n  const nyq = sr * 0.45;\n  const butterworthDb = 20 * Math.log10(Math.SQRT1_2);\n  const biquad = (type, freq, q = butterworthDb, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(freq, nyq);\n    node.Q.value = q;\n    node.gain.value = db;\n    return node;\n  };\n  const sendHp = biquad(\"highpass\", 150);\n  const sendLp = biquad(\"lowpass\", 6500);\n  input.connect(sendHp).connect(sendLp);\n  const wetBus = context.createGain();\n  const tapDefs = [\n    { time: 0.095, pan: -0.86, gain: 0.44 },\n    { time: 0.245, pan: 0.88, gain: 0.38 },\n    { time: 0.49, pan: -0.82, gain: 0.3 }\n  ];\n  for (const tap of tapDefs) {\n    const d = context.createDelay(0.6);\n    d.delayTime.value = tap.time;\n    const g = context.createGain();\n    g.gain.value = tap.gain;\n    const p = context.createStereoPanner();\n    p.pan.value = tap.pan;\n    sendLp.connect(d).connect(g).connect(p).connect(wetBus);\n  }\n  const ppDelayL = context.createDelay(0.5);\n  ppDelayL.delayTime.value = 0.245;\n  const ppDelayR = context.createDelay(0.5);\n  ppDelayR.delayTime.value = 0.265;\n  const ppDampL = biquad(\"lowpass\", 3600);\n  const ppDampR = biquad(\"lowpass\", 3400);\n  const ppCrossLR = context.createGain();\n  ppCrossLR.gain.value = 0.42;\n  const ppCrossRL = context.createGain();\n  ppCrossRL.gain.value = 0.4;\n  const ppPanL = context.createStereoPanner();\n  ppPanL.pan.value = -0.88;\n  const ppPanR = context.createStereoPanner();\n  ppPanR.pan.value = 0.88;\n  const ppOutL = context.createGain();\n  ppOutL.gain.value = 0.24;\n  const ppOutR = context.createGain();\n  ppOutR.gain.value = 0.24;\n  sendLp.connect(ppDelayL);\n  ppDelayL.connect(ppDampL).connect(ppCrossLR).connect(ppDelayR);\n  ppDelayR.connect(ppDampR).connect(ppCrossRL).connect(ppDelayL);\n  ppDampL.connect(ppOutL).connect(ppPanL).connect(wetBus);\n  ppDampR.connect(ppOutR).connect(ppPanR).connect(wetBus);\n  const irDur = 1.6;\n  const irLen = Math.max(512, Math.floor(sr * irDur));\n  const irBuf = context.createBuffer(2, irLen, sr);\n  let seed = 1398100562;\n  const rand = () => {\n    seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;\n    return seed / 4294967296;\n  };\n  for (let ch = 0; ch < 2; ch++) {\n    const data = irBuf.getChannelData(ch);\n    const decayRate = ch === 0 ? 3.2 : 3.05;\n    let lp = 0;\n    for (let i = 0; i < irLen; i++) {\n      const t = i / sr;\n      const buildup = Math.min(1, t / 0.045);\n      const env = buildup * Math.exp(-t * decayRate);\n      const n = rand() * 2 - 1;\n      lp = lp * 0.54 + n * 0.46;\n      data[i] = lp * env * 0.045;\n    }\n    data[0] = 0;\n  }\n  const hall = context.createConvolver();\n  hall.normalize = false;\n  hall.buffer = irBuf;\n  const hallGain = context.createGain();\n  hallGain.gain.value = 0.62;\n  sendLp.connect(hall).connect(hallGain).connect(wetBus);\n  const dryGain = context.createGain();\n  dryGain.gain.value = 0.85;\n  const wetGain = context.createGain();\n  wetGain.gain.value = 0.76 * strength;\n  const mixBus = context.createGain();\n  input.connect(dryGain).connect(mixBus);\n  wetBus.connect(wetGain).connect(mixBus);\n  const limiter = context.createDynamicsCompressor();\n  limiter.threshold.value = -2;\n  limiter.knee.value = 3;\n  limiter.ratio.value = 10;\n  limiter.attack.value = 2e-3;\n  limiter.release.value = 0.07;\n  mixBus.connect(limiter).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Wide cross-channel ping-pong echoes with spacious cross-fed stereo hall decay.",
+      "id": "builtin:audio-effect-surround-echo",
+      "name": "Surround Echo",
+      "properties": [
+        {
+          "key": "strength",
+          "label": "Strength",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 100
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/telephone.ts\nfunction mount({ context, input, output, properties }) {\n  const value = (key, fallback, min, max) => {\n    const n = Number(properties[key] ?? fallback);\n    return Math.min(max, Math.max(min, Number.isFinite(n) ? n : fallback));\n  };\n  const gain = (amount) => {\n    const node = context.createGain();\n    node.gain.value = amount;\n    return node;\n  };\n  const filter = (type, frequency, q = 0.707, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(frequency, context.sampleRate * 0.49);\n    node.Q.value = type === \"lowpass\" || type === \"highpass\" ? 20 * Math.log10(q) : q;\n    node.gain.value = db;\n    return node;\n  };\n  const mix = (wetInput) => {\n    const amount = value(\"mix\", 0.25, 0, 1);\n    input.connect(gain(1 - amount)).connect(output);\n    wetInput.connect(gain(amount)).connect(output);\n  };\n  input.connect(filter(\"highpass\", value(\"low\", 300, 100, 1e3))).connect(filter(\"lowpass\", value(\"high\", 3400, 1500, 8e3))).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Band-limited telephone voice.",
+      "id": "builtin:audio-effect-telephone",
+      "name": "Telephone",
+      "properties": [
+        {
+          "key": "low",
+          "label": "Low Cut (Hz)",
+          "max": 1000,
+          "min": 100,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 300
+        },
+        {
+          "key": "high",
+          "label": "High Cut (Hz)",
+          "max": 8000,
+          "min": 1500,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 3400
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/underwater.ts\nfunction mount({ context, input, output, properties = {} }) {\n  const clamp = (v, lo, hi, fb) => {\n    const n = Number(v ?? fb);\n    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;\n  };\n  const depth = clamp(properties.depth, 0, 100, 50) / 100;\n  if (depth <= 1e-3) {\n    input.connect(output);\n    return;\n  }\n  const sr = context.sampleRate || 48e3;\n  const nyq = sr * 0.45;\n  const butterworthDb = 20 * Math.log10(Math.SQRT1_2);\n  const baseCutoff = depth <= 0.5 ? 2400 * Math.pow(460 / 2400, depth / 0.5) : 460 * Math.pow(210 / 460, (depth - 0.5) / 0.5);\n  const lp1 = context.createBiquadFilter();\n  lp1.type = \"lowpass\";\n  lp1.frequency.value = Math.min(baseCutoff, nyq);\n  lp1.Q.value = 20 * Math.log10(1.8) * Math.min(1, depth * 1.4);\n  const lp2 = context.createBiquadFilter();\n  lp2.type = \"lowpass\";\n  lp2.frequency.value = Math.min(baseCutoff * 1.45, nyq);\n  lp2.Q.value = butterworthDb;\n  const lfo = context.createOscillator();\n  lfo.type = \"sine\";\n  lfo.frequency.value = 0.25;\n  const lfoDepth = context.createGain();\n  lfoDepth.gain.value = Math.min(baseCutoff * 0.16, 120) * Math.min(1, depth * 1.5);\n  lfo.connect(lfoDepth).connect(lp1.frequency);\n  lfo.start(0);\n  const subWarmth = context.createBiquadFilter();\n  subWarmth.type = \"lowshelf\";\n  subWarmth.frequency.value = Math.min(160, nyq);\n  subWarmth.gain.value = 3.8 * Math.min(1, depth * 1.4);\n  const shimmerDelay = context.createDelay(0.05);\n  shimmerDelay.delayTime.value = 0.013;\n  const shimmerLfo = context.createOscillator();\n  shimmerLfo.type = \"sine\";\n  shimmerLfo.frequency.value = 0.32;\n  const shimmerDepth = context.createGain();\n  shimmerDepth.gain.value = 11e-4 * Math.min(1, depth * 1.4);\n  shimmerLfo.connect(shimmerDepth).connect(shimmerDelay.delayTime);\n  shimmerLfo.start(0);\n  const shimmerMix = context.createGain();\n  shimmerMix.gain.value = 0.18 * Math.min(1, depth * 1.4);\n  const wetBus = context.createGain();\n  const makeup = context.createGain();\n  makeup.gain.value = 1 + 0.55 * Math.min(1, depth * 1.3);\n  const wetAmount = Math.min(1, depth / 0.15);\n  const wetGain = context.createGain();\n  wetGain.gain.value = wetAmount;\n  const dryGain = context.createGain();\n  dryGain.gain.value = 1 - wetAmount;\n  const mixBus = context.createGain();\n  input.connect(lp1).connect(lp2).connect(subWarmth);\n  subWarmth.connect(wetBus);\n  subWarmth.connect(shimmerDelay).connect(shimmerMix).connect(wetBus);\n  wetBus.connect(makeup).connect(wetGain).connect(mixBus);\n  input.connect(dryGain).connect(mixBus);\n  const limiter = context.createDynamicsCompressor();\n  limiter.threshold.value = -2;\n  limiter.knee.value = 4;\n  limiter.ratio.value = 10;\n  limiter.attack.value = 3e-3;\n  limiter.release.value = 0.08;\n  mixBus.connect(limiter).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Deep submerged low-pass filtering with slow aquatic depth modulation and subtle sub-pressure warmth.",
+      "id": "builtin:audio-effect-underwater",
+      "name": "Underwater",
+      "properties": [
+        {
+          "key": "depth",
+          "label": "Depth",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 50
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/vibrato.ts\nfunction mount({ context, input, output, properties = {} }) {\n  const clamp = (v, lo, hi, fb) => {\n    const n = Number(v ?? fb);\n    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;\n  };\n  const freqNorm = clamp(properties.frequency, 0, 100, 71) / 100;\n  const depthNorm = clamp(properties.depth, 0, 100, 90) / 100;\n  const hz = 1.2 + 7 * freqNorm;\n  const baseDelaySec = 0.012;\n  const excursionSec = Math.min(6e-3, 14e-4 * (depthNorm / 0.9));\n  const vibDelay = context.createDelay(0.05);\n  vibDelay.delayTime.value = baseDelaySec;\n  const lfo = context.createOscillator();\n  lfo.type = \"sine\";\n  lfo.frequency.value = hz;\n  const lfoDepth = context.createGain();\n  lfoDepth.gain.value = excursionSec;\n  lfo.connect(lfoDepth).connect(vibDelay.delayTime);\n  lfo.start(0);\n  const dryDelay = context.createDelay(0.05);\n  dryDelay.delayTime.value = baseDelaySec;\n  const wetAmount = Math.min(1, depthNorm / 0.12);\n  const wetGain = context.createGain();\n  wetGain.gain.value = wetAmount;\n  const dryGain = context.createGain();\n  dryGain.gain.value = 1 - wetAmount;\n  const mixBus = context.createGain();\n  input.connect(vibDelay).connect(wetGain).connect(mixBus);\n  input.connect(dryDelay).connect(dryGain).connect(mixBus);\n  const limiter = context.createDynamicsCompressor();\n  limiter.threshold.value = -2;\n  limiter.knee.value = 3;\n  limiter.ratio.value = 10;\n  limiter.attack.value = 2e-3;\n  limiter.release.value = 0.07;\n  mixBus.connect(limiter).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Expressive pitch-modulating vocal vibrato with matched dry alignment and transparent peak limiting.",
+      "id": "builtin:audio-effect-vibrato",
+      "name": "Vibrato",
+      "properties": [
+        {
+          "key": "frequency",
+          "label": "Rate",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 71
+        },
+        {
+          "key": "depth",
+          "label": "Depth",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 90
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/vintage-phone.ts\nfunction mount({ context, input, output, properties = {} }) {\n  const clamp = (v, lo, hi, fb) => {\n    const n = Number(v ?? fb);\n    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;\n  };\n  const strength = clamp(properties.strength, 0, 100, 100) / 100;\n  const sr = context.sampleRate || 48e3;\n  const nyq = sr * 0.45;\n  const butterworthDb = 20 * Math.log10(Math.SQRT1_2);\n  const biquad = (type, freq, q, db = 0) => {\n    const node = context.createBiquadFilter();\n    node.type = type;\n    node.frequency.value = Math.min(freq, nyq);\n    node.Q.value = q;\n    node.gain.value = db;\n    return node;\n  };\n  const hp1 = biquad(\"highpass\", 340, butterworthDb);\n  const hp2 = biquad(\"highpass\", 340, -1.8);\n  const bodyFormant = biquad(\"peaking\", 720, 1.4, 4.2);\n  const nasalPeak = biquad(\"peaking\", 1650, 1.35, 5.8);\n  const lp1 = biquad(\"lowpass\", 3200, -1.2);\n  const lp2 = biquad(\"lowpass\", 3200, butterworthDb);\n  const preDrive = context.createGain();\n  preDrive.gain.value = 1.65;\n  const shaper = context.createWaveShaper();\n  const nCurve = 1025;\n  const curve = new Float32Array(nCurve);\n  const drive = 3;\n  const norm = Math.atan(Math.PI * 0.5 * drive);\n  for (let i = 0; i < nCurve; i++) {\n    const x = i * 2 / (nCurve - 1) - 1;\n    const asym = x + 0.1 * x * x;\n    curve[i] = Math.atan(Math.PI * 0.5 * drive * asym) / norm;\n  }\n  shaper.curve = curve;\n  shaper.oversample = \"2x\";\n  const boxDelay = context.createDelay(0.05);\n  boxDelay.delayTime.value = 0.012;\n  const boxDamp = biquad(\"lowpass\", 2400, butterworthDb);\n  const boxFeedback = context.createGain();\n  boxFeedback.gain.value = 0.22;\n  const boxSend = context.createGain();\n  boxSend.gain.value = 0.22;\n  const boxBus = context.createGain();\n  const comp = context.createDynamicsCompressor();\n  comp.threshold.value = -24;\n  comp.knee.value = 8;\n  comp.ratio.value = 5.5;\n  comp.attack.value = 3e-3;\n  comp.release.value = 0.085;\n  const wetMakeup = context.createGain();\n  wetMakeup.gain.value = 0.42;\n  const wetGain = context.createGain();\n  wetGain.gain.value = strength;\n  const dryGain = context.createGain();\n  dryGain.gain.value = 1 - strength;\n  const mixBus = context.createGain();\n  input.connect(hp1).connect(hp2).connect(bodyFormant).connect(nasalPeak).connect(preDrive).connect(shaper).connect(lp1).connect(lp2);\n  lp2.connect(boxBus);\n  lp2.connect(boxDelay);\n  boxDelay.connect(boxDamp).connect(boxFeedback).connect(boxDelay);\n  boxDamp.connect(boxSend).connect(boxBus);\n  boxBus.connect(comp).connect(wetMakeup).connect(wetGain).connect(mixBus);\n  input.connect(dryGain).connect(mixBus);\n  const limiter = context.createDynamicsCompressor();\n  limiter.threshold.value = -2;\n  limiter.knee.value = 3;\n  limiter.ratio.value = 12;\n  limiter.attack.value = 2e-3;\n  limiter.release.value = 0.06;\n  mixBus.connect(limiter).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Gritty classic telephone handset with tight bandpass, carbon-mic saturation, snappy compression, and handset box resonance.",
+      "id": "builtin:audio-effect-vintage-phone",
+      "name": "Vintage Phone",
+      "properties": [
+        {
+          "key": "strength",
+          "label": "Strength",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 100
+        }
+      ],
+      "type": "audio-effect"
+    },
+    {
+      "capabilities": [],
+      "code": "// packages/flux/resources/audio-effects/warm-vinyl.ts\nfunction mount({ context, input, output, properties = {} }) {\n  const clamp = (v, lo, hi, fb) => {\n    const n = Number(v ?? fb);\n    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;\n  };\n  const strength = clamp(properties.strength, 0, 100, 90) / 100;\n  const noiseLevel = clamp(properties.noise, 0, 100, 65) / 100;\n  const sr = context.sampleRate || 48e3;\n  const nyq = sr * 0.45;\n  const hp = context.createBiquadFilter();\n  hp.type = \"highpass\";\n  hp.frequency.value = Math.min(140, nyq);\n  hp.Q.value = 0.7;\n  const warmBody = context.createBiquadFilter();\n  warmBody.type = \"lowshelf\";\n  warmBody.frequency.value = Math.min(300, nyq);\n  warmBody.gain.value = 3.2;\n  const vintageMid = context.createBiquadFilter();\n  vintageMid.type = \"peaking\";\n  vintageMid.frequency.value = Math.min(1400, nyq);\n  vintageMid.Q.value = 0.9;\n  vintageMid.gain.value = 2.4;\n  const silkShelf = context.createBiquadFilter();\n  silkShelf.type = \"highshelf\";\n  silkShelf.frequency.value = Math.min(3400, nyq);\n  silkShelf.gain.value = -4;\n  const stylusLp = context.createBiquadFilter();\n  stylusLp.type = \"lowpass\";\n  stylusLp.frequency.value = Math.min(4500, nyq);\n  stylusLp.Q.value = 0.75;\n  const shaper = context.createWaveShaper();\n  const nCurve = 1025;\n  const curve = new Float32Array(nCurve);\n  const drive = 1.6;\n  const norm = Math.tanh(drive);\n  for (let i = 0; i < nCurve; i++) {\n    const x = i * 2 / (nCurve - 1) - 1;\n    const biased = x + 0.05 * x * x;\n    curve[i] = Math.tanh(biased * drive) / norm;\n  }\n  shaper.curve = curve;\n  shaper.oversample = \"2x\";\n  const wowDelay = context.createDelay(0.03);\n  wowDelay.delayTime.value = 6e-3;\n  const wowLfo = context.createOscillator();\n  wowLfo.type = \"sine\";\n  wowLfo.frequency.value = 0.555;\n  const wowDepth = context.createGain();\n  wowDepth.gain.value = 32e-5 * strength;\n  wowLfo.connect(wowDepth).connect(wowDelay.delayTime);\n  wowLfo.start(0);\n  const flutterLfo = context.createOscillator();\n  flutterLfo.type = \"sine\";\n  flutterLfo.frequency.value = 4.9;\n  const flutterDepth = context.createGain();\n  flutterDepth.gain.value = 45e-6 * strength;\n  flutterLfo.connect(flutterDepth).connect(wowDelay.delayTime);\n  flutterLfo.start(0);\n  const glue = context.createDynamicsCompressor();\n  glue.threshold.value = -20;\n  glue.knee.value = 12;\n  glue.ratio.value = 2.4;\n  glue.attack.value = 0.012;\n  glue.release.value = 0.14;\n  const wetMakeup = context.createGain();\n  wetMakeup.gain.value = 0.68;\n  const dryDelay = context.createDelay(0.03);\n  dryDelay.delayTime.value = 6e-3;\n  const dryGain = context.createGain();\n  dryGain.gain.value = 1 - strength;\n  const wetGain = context.createGain();\n  wetGain.gain.value = strength;\n  const mixBus = context.createGain();\n  input.connect(hp).connect(warmBody).connect(vintageMid).connect(shaper).connect(silkShelf).connect(stylusLp).connect(wowDelay).connect(glue).connect(wetMakeup).connect(wetGain).connect(mixBus);\n  input.connect(dryDelay).connect(dryGain).connect(mixBus);\n  if (noiseLevel > 1e-3) {\n    const loopSecs = 9;\n    const len = Math.floor(sr * loopSecs);\n    const buf = context.createBuffer(2, len, sr);\n    let seed = 1447975219;\n    const rand = () => {\n      seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;\n      return seed / 4294967296;\n    };\n    const chL = buf.getChannelData(0);\n    const chR = buf.getChannelData(1);\n    for (let ch = 0; ch < 2; ch++) {\n      const data = ch === 0 ? chL : chR;\n      let b0 = 0;\n      let b1 = 0;\n      let b2 = 0;\n      let lp = 0;\n      for (let i = 0; i < len; i++) {\n        const w = rand() * 2 - 1;\n        b0 = 0.997 * b0 + w * 0.024;\n        b1 = 0.985 * b1 + w * 0.028;\n        b2 = 0.945 * b2 + w * 0.045;\n        const pink = (b0 + b1 + b2 + w * 0.014) * 0.019;\n        lp = lp * 0.56 + pink * 0.44;\n        const revMod = 1 + 0.18 * Math.sin(2 * Math.PI * 5 * i / len + ch * 0.5);\n        data[i] = lp * revMod;\n      }\n    }\n    const stampGrain = (pos, amp, decay, freq, pan) => {\n      const gL = Math.cos(pan * Math.PI * 0.5);\n      const gR = Math.sin(pan * Math.PI * 0.5);\n      const dur = Math.min(36, len - pos);\n      let env = amp;\n      for (let j = 0; j < dur; j++) {\n        const wave = j === 0 ? 1 : Math.cos(j * freq) * 0.65;\n        const val = env * wave;\n        chL[pos + j] += val * gL;\n        chR[pos + j] += val * gR;\n        env *= decay;\n      }\n    };\n    const numMicro = Math.floor(loopSecs * 62);\n    for (let k = 0; k < numMicro; k++) {\n      const pos = Math.floor(rand() * (len - 48));\n      const mag = 0.025 + Math.pow(rand(), 3.6) * 0.24;\n      const sign = rand() > 0.5 ? 1 : -1;\n      const decay = 0.42 + rand() * 0.26;\n      const freq = 0.9 + rand() * 1.4;\n      const pan = 0.12 + rand() * 0.76;\n      stampGrain(pos, mag * sign, decay, freq, pan);\n    }\n    const numTicks = Math.floor(loopSecs * 4.5);\n    for (let k = 0; k < numTicks; k++) {\n      const pos = Math.floor(rand() * (len - 64));\n      const mag = 0.16 + Math.pow(rand(), 2.2) * 0.26;\n      const sign = rand() > 0.5 ? 1 : -1;\n      const decay = 0.64 + rand() * 0.14;\n      const freq = 0.72 + rand() * 0.75;\n      const pan = 0.18 + rand() * 0.64;\n      stampGrain(pos, mag * sign, decay, freq, pan);\n    }\n    const fade = Math.min(2048, Math.floor(len / 8));\n    for (let ch = 0; ch < 2; ch++) {\n      const data = ch === 0 ? chL : chR;\n      for (let i = 0; i < fade; i++) {\n        const t = i / fade;\n        data[i] = data[i] * t + data[len - fade + i] * (1 - t);\n      }\n    }\n    const noiseSrc = context.createBufferSource();\n    noiseSrc.buffer = buf;\n    noiseSrc.loop = true;\n    const noiseHp = context.createBiquadFilter();\n    noiseHp.type = \"highpass\";\n    noiseHp.frequency.value = Math.min(780, nyq);\n    noiseHp.Q.value = 0.7;\n    const grainAir = context.createBiquadFilter();\n    grainAir.type = \"peaking\";\n    grainAir.frequency.value = Math.min(3800, nyq);\n    grainAir.Q.value = 0.9;\n    grainAir.gain.value = 3.5;\n    const noiseLp = context.createBiquadFilter();\n    noiseLp.type = \"lowpass\";\n    noiseLp.frequency.value = Math.min(8200, nyq);\n    noiseLp.Q.value = 0.7;\n    const noiseGain = context.createGain();\n    noiseGain.gain.value = 0.24 * noiseLevel;\n    noiseSrc.connect(noiseHp).connect(grainAir).connect(noiseLp).connect(noiseGain).connect(mixBus);\n    noiseSrc.start(0);\n  }\n  const limiter = context.createDynamicsCompressor();\n  limiter.threshold.value = -2;\n  limiter.knee.value = 3;\n  limiter.ratio.value = 10;\n  limiter.attack.value = 2e-3;\n  limiter.release.value = 0.07;\n  mixBus.connect(limiter).connect(output);\n}\nexport {\n  mount as default\n};\n",
+      "description": "Warm 1970s analog vinyl tone with subtle 33.3 RPM pitch drift and fine stylus crackle.",
+      "id": "builtin:audio-effect-warm-vinyl",
+      "name": "Warm Vinyl",
+      "properties": [
+        {
+          "key": "strength",
+          "label": "Strength",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 90
+        },
+        {
+          "key": "noise",
+          "label": "Noise",
+          "max": 100,
+          "min": 0,
+          "step": 1,
+          "type": "number",
+          "defaultValue": 65
+        }
+      ],
+      "type": "audio-effect"
+    }
+  ]
+}

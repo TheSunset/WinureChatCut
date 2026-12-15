@@ -320,6 +320,268 @@
       ],
       "usesTranscript": false,
       "references": []
+    },
+    {
+      "id": "screenplay-partner",
+      "title": "剧本共创与场次设计",
+      "summary": "从灵感或大纲出发，完成人物设定、故事结构、标准场次与对白撰写，并沉淀为工程剧本文档。",
+      "example": "帮我围绕「曹操的诗与人生」写一份 3 分钟历史口播纪录片剧本并保存到剧本面板",
+      "keywords": [
+        "剧本",
+        "写剧本",
+        "改剧本",
+        "大纲",
+        "场次",
+        "对白",
+        "人物设定",
+        "screenplay",
+        "script"
+      ],
+      "usesTranscript": false,
+      "references": []
+    },
+    {
+      "id": "screenplay-short-drama",
+      "title": "短剧强钩子剧本设计",
+      "summary": "设计 3 秒黄金钩子、15 秒小反转节奏与卡点分镜，并保存为工程剧本或分镜脚本。",
+      "example": "设计一集 60 秒竖屏反转短剧剧本，前 3 秒强冲突并附分镜时长表",
+      "keywords": [
+        "短剧",
+        "反转",
+        "钩子",
+        "爽剧",
+        "微短剧",
+        "short drama"
+      ],
+      "usesTranscript": false,
+      "references": []
+    },
+    {
+      "id": "visual-analysis",
+      "title": "视频拉片拆解与诊断",
+      "summary": "结合镜头切点、画面构图与语音转录做逐场拉片分析，输出节奏诊断与可执行剪辑建议并存为分析笔记。",
+      "example": "帮我拉片分析当前时间线视频的节奏、构图和音画问题，并把诊断报告保存到剧本面板",
+      "keywords": [
+        "拉片",
+        "拆解",
+        "分析",
+        "诊断",
+        "节奏分析",
+        "画面分析",
+        "质检",
+        "visual analysis",
+        "review"
+      ],
+      "usesTranscript": true,
+      "references": []
+    },
+    {
+      "id": "recreate-a-video",
+      "title": "爆款视频复刻分镜",
+      "summary": "拆解参考视频的开场钩子、运镜频率与叙事公式，生成可直接开拍或剪辑的复刻分镜脚本。",
+      "example": "拆解当前参考视频的镜头节奏和话术结构，生成一份可复刻的分镜脚本",
+      "keywords": [
+        "复刻",
+        "爆款",
+        "分镜表",
+        "分镜脚本",
+        "拉片复刻",
+        "recreate",
+        "storyboard"
+      ],
+      "usesTranscript": true,
+      "references": []
+    },
+    {
+      "id": "media-offer",
+      "title": "口播文案与内容摘要",
+      "summary": "基于已有文字稿提炼摘要、金句与爆款标题，或将主题改写为带气口节奏的口播脚本并保存。",
+      "example": "根据当前视频的转录内容提炼核心摘要、5 个爆款标题，并改写一份更抓人的口播稿",
+      "keywords": [
+        "摘要",
+        "口播稿",
+        "文案",
+        "标题",
+        "封面文案",
+        "金句",
+        "改写",
+        "copywriting",
+        "summary"
+      ],
+      "usesTranscript": true,
+      "references": []
+    },
+    {
+      "id": "doctor",
+      "title": "工程体检与故障诊断",
+      "summary": "排查工程异常、素材脱机、轨道重叠、导出报错与本地运行环境健康度，给出可落地的修复路径。",
+      "example": "帮我全面诊断当前工程是否有素材脱机、时间线冲突或导出隐患",
+      "keywords": [
+        "体检",
+        "诊断",
+        "报错",
+        "修复",
+        "故障",
+        "健康",
+        "doctor",
+        "diagnose",
+        "repair",
+        "troubleshoot"
+      ],
+      "usesTranscript": false,
+      "references": [
+        "references/authorized-no-tools.md",
+        "references/desktop-updates.md",
+        "references/four-failure-paths.md",
+        "references/https-inspection.md",
+        "references/local-cases.md",
+        "references/public-framing-provenance.md",
+        "references/recovery-paths.md",
+        "references/sources.md"
+      ]
+    },
+    {
+      "id": "transcription",
+      "title": "语音转写与说话人整理",
+      "summary": "执行本地语音转写、校正专有名词与标点、整理多说话人标签，并同步到工程文字稿缓存。",
+      "example": "转写当前选中的采访片段，校正专有名词并按说话人整理段落",
+      "keywords": [
+        "转写",
+        "听写",
+        "转录",
+        "语音识别",
+        "说话人",
+        "文字稿",
+        "whisper",
+        "asr",
+        "transcription",
+        "transcript"
+      ],
+      "usesTranscript": true,
+      "references": [
+        "references/source-transcripts.md"
+      ]
+    },
+    {
+      "id": "audio",
+      "title": "音频混音、降噪与配乐编排",
+      "summary": "处理口播人声修复、去除口误、响度平衡、BGM 音乐卡点适配（retarget）与多轨声音层次混音。",
+      "example": "优化当前工程人声清晰度，平滑所有音频切口并让 BGM 自动适配视频总时长",
+      "keywords": [
+        "音频",
+        "混音",
+        "配乐",
+        "bgm",
+        "响度",
+        "平滑",
+        "淡入淡出",
+        "audio",
+        "mix",
+        "retarget",
+        "sfx"
+      ],
+      "usesTranscript": true,
+      "references": [
+        "references/character-voice-consistency.md",
+        "references/fix-spoken-mistakes.md",
+        "references/music-and-sfx.md",
+        "references/seed-audio-1-5.md",
+        "references/tts-and-cloning.md",
+        "references/video-sync.md",
+        "references/voice-isolation.md"
+      ]
+    },
+    {
+      "id": "caption-template-impl",
+      "title": "自定义花字与字幕模板开发",
+      "summary": "编写自定义 HTML/CSS/JS 动态字幕模板与逐词高亮花字样式，兼容原生与透明通道渲染。",
+      "example": "为当前视频定制一套逐词弹跳高亮的综艺花字字幕模板",
+      "keywords": [
+        "字幕模板",
+        "花字模板",
+        "逐词高亮",
+        "动态字幕",
+        "caption template",
+        "karaoke"
+      ],
+      "usesTranscript": true,
+      "references": [
+        "references/mg-captions.en.md",
+        "references/native-processing.md"
+      ]
+    },
+    {
+      "id": "skill-creator",
+      "title": "自定义工作流 Skill 创建器",
+      "summary": "将用户的常用剪辑风格、口播规范或固定流程沉淀为标准 SKILL.md，保存到本地用户技能库以便复用。",
+      "example": "把我常用的历史解说剪辑流程沉淀成一套可复用的自定义 Skill",
+      "keywords": [
+        "创建技能",
+        "新建skill",
+        "自定义工作流",
+        "沉淀流程",
+        "skill-creator",
+        "manage_skill"
+      ],
+      "usesTranscript": false,
+      "references": []
+    },
+    {
+      "id": "plugin-authoring",
+      "title": "插件与自定义效果节点开发",
+      "summary": "基于标准模板编写自定义像素滤镜、转场脚本或扩展插件，扩展本地剪辑工作站能力。",
+      "example": "帮我按规范写一个胶片漏光转场的自定义效果插件",
+      "keywords": [
+        "插件",
+        "扩展",
+        "自定义滤镜",
+        "shader",
+        "plugin",
+        "authoring"
+      ],
+      "usesTranscript": false,
+      "references": [
+        "references/authoring.md"
+      ]
+    },
+    {
+      "id": "widget-forms",
+      "title": "交互式剪辑方案表单与确认卡",
+      "summary": "在存在多套剪辑风格、画幅或节奏分支时，通过结构化选项引导用户快速拍板决策。",
+      "example": "在开始粗剪前，先给我几个风格和节奏方案让我勾选确认",
+      "keywords": [
+        "选项",
+        "表单",
+        "方案确认",
+        "分支决策",
+        "widget",
+        "form"
+      ],
+      "usesTranscript": false,
+      "references": [
+        "references/elicit-recipes.md",
+        "references/production-decisions.md",
+        "references/widget-media.json"
+      ]
+    },
+    {
+      "id": "product-help",
+      "title": "产品功能与快捷键指南",
+      "summary": "解答编辑器操作、快捷键、时间线规则、工程格式、导出设置与 MCP 接入方式等产品使用问题。",
+      "example": "WinureChatCut 有哪些常用快捷键？怎么导出透明通道字幕？",
+      "keywords": [
+        "帮助",
+        "怎么用",
+        "快捷键",
+        "教程",
+        "说明",
+        "指南",
+        "help",
+        "shortcut",
+        "guide"
+      ],
+      "usesTranscript": false,
+      "references": []
     }
   ]
 }

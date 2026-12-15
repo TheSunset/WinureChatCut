@@ -4,6 +4,7 @@ enum StoragePaths {
     enum AgentProvider: String {
         case codex
         case antigravity
+        case claude
     }
 
     static func support() throws -> URL {

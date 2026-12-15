@@ -25,7 +25,9 @@ struct MCPContentBlock: Codable {
 }
 
 enum MCPToolCatalog {
-    static let tools: [[String: Any]] = [
+    static var tools: [[String: Any]] { baseTools + ExpandedMCPTools.toolSchemas }
+
+    private static let baseTools: [[String: Any]] = [
         [
             "name": "list_projects",
             "description": "List saved WinureChatCut projects and currently open live editor windows.",
@@ -245,14 +247,14 @@ enum MCPToolCatalog {
         ],
         [
             "name": "manage_motion_graphics",
-            "description": "Add, list, or clear animated Motion Graphic overlays (title_card, lower_third, callout_badge, chapter_banner) on the active timeline.",
+            "description": "Add, list, or clear animated Motion Graphic overlays (title_card, lower_third, callout_badge, chapter_banner, keyword_card, callout_pointer, progress_bar, stat_metric, quote_card, social_follow) on the active timeline.",
             "inputSchema": [
                 "type": "object",
                 "required": ["action"],
                 "properties": [
                     "action": ["type": "string", "enum": ["list", "add", "remove", "clear"]],
                     "overlayID": ["type": "string"],
-                    "kind": ["type": "string", "enum": ["title_card", "lower_third", "callout_badge", "chapter_banner"]],
+                    "kind": ["type": "string", "enum": ["title_card", "lower_third", "callout_badge", "chapter_banner", "keyword_card", "callout_pointer", "progress_bar", "stat_metric", "quote_card", "social_follow"]],
                     "start": ["type": "number"],
                     "end": ["type": "number"],
                     "title": ["type": "string"],
@@ -327,7 +329,7 @@ enum MCPToolCatalog {
         ],
         [
             "name": "transcribe_clip",
-            "description": "Run built-in offline Whisper C++ speech recognition on a timeline clip (defaults to primary track clip if clipID is omitted), save the timed transcript to the project, and optionally generate timeline captions and apply caption style/animation automatically. Always call this tool directly when the user asks to add/generate subtitles or edit speech and no transcript exists yet.",
+            "description": "Run speech recognition (Alibaba Bailian DashScope cloud ASR or macOS speech) on a timeline clip (defaults to primary track clip if clipID is omitted), save the timed transcript to the project, and optionally generate timeline captions and apply caption style/animation automatically. Always call this tool directly when the user asks to add/generate subtitles or edit speech and no transcript exists yet.",
             "inputSchema": [
                 "type": "object",
                 "properties": [
@@ -571,6 +573,24 @@ enum MCPToolCatalog {
             return [.text(String(decoding: encoded, as: UTF8.self))]
 
         default:
+            if ExpandedMCPTools.toolNames.contains(name) {
+                return try await ExpandedMCPTools.execute(
+                    name: name,
+                    arguments: arguments,
+                    loadDocument: {
+                        let url = try resolveProjectURL()
+                        return try ProjectDocument.load(url)
+                    },
+                    saveDocument: { mutate in
+                        let url = try resolveProjectURL()
+                        let original = try ProjectDocument.load(url)
+                        var doc = original
+                        try mutate(&doc)
+                        try saveMediaResult(doc, basedOn: original, to: url)
+                    },
+                    live: nil
+                )
+            }
             throw ProposalError.invalid("Unknown tool: \(name)")
         }
     }
@@ -595,7 +615,7 @@ enum MCPToolCatalog {
         case "read_transcript":
             let clip = try targetClip()
             guard let transcript = (document.transcripts ?? []).first(where: { $0.source == clip.url }) else {
-                throw ProposalError.invalid("该片段尚未转写。请直接调用 transcribe_clip 工具自动运行内置 Whisper 离线转写。")
+                throw ProposalError.invalid("该片段尚未转写。请直接调用 transcribe_clip 工具自动运行语音转写。")
             }
             let segments = transcript.timelineSegments(for: clip)
             let offset = arguments["offset"] as? Int ?? 0
@@ -712,8 +732,12 @@ enum MCPToolCatalog {
 
         case "search_fonts":
             let query = arguments["query"] as? String ?? ""
-            let fonts = MediaAnalysis.searchSystemFonts(query: query)
-            return [.text(try encodeJSON(["count": fonts.count, "fonts": fonts]))]
+            let result = LocalResourceCatalog.searchFonts(query: query)
+            return [.text(try encodeJSON([
+                "count": result.system.count + result.catalog.count,
+                "fonts": result.system,
+                "catalogFonts": result.catalog.map { ["family": $0.family, "source": $0.source, "subsets": $0.subsets] }
+            ]))]
 
         case "inspect_frames":
             let clip = try targetClip()
@@ -1233,6 +1257,7 @@ final class LiveMCPServer {
         var updateDocument: ((inout ProjectDocument) throws -> Void) throws -> Void
         var queueProposal: (EditProposal, String?) -> Void
         var applyProposal: (EditProposal, String?) throws -> String
+        var liveCallbacks: ExpandedMCPTools.LiveCallbacks? = nil
     }
 
     static let shared = LiveMCPServer()
@@ -1535,6 +1560,15 @@ final class LiveMCPServer {
             }
 
         default:
+            if ExpandedMCPTools.toolNames.contains(tool) {
+                return try await ExpandedMCPTools.execute(
+                    name: tool,
+                    arguments: arguments,
+                    loadDocument: { session.document() },
+                    saveDocument: { mutate in try session.updateDocument(mutate) },
+                    live: session.liveCallbacks
+                )
+            }
             return try await MCPToolCatalog.executeOffline(name: tool, arguments: arguments, defaultProject: session.fileURL() ?? defaultURL)
         }
     }

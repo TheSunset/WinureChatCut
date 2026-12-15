@@ -1,373 +1,106 @@
 import AVFoundation
-import CryptoKit
 import Foundation
 import Speech
 
-struct WhisperModelInfo: Identifiable, Hashable {
-    var id: String { filename }
-    var filename: String
-    var url: URL
-    var sizeBytes: Int64
-    var bundled: Bool
-
-    var displayName: String {
-        let lower = filename.lowercased()
-        let tag: String
-        if lower.contains("large-v3-turbo") { tag = "Large v3 Turbo · 商用高精" }
-        else if lower.contains("large-v3") { tag = "Large v3 · 旗舰高精" }
-        else if lower.contains("medium") { tag = "Medium · 均衡高精" }
-        else if lower.contains("small") { tag = "Small · 轻快均衡" }
-        else if lower.contains("base") { tag = "Base · 极速轻量" }
-        else if lower.contains("tiny") { tag = "Tiny · 超轻极速" }
-        else { tag = filename.replacingOccurrences(of: ".bin", with: "") }
-        let mb = Double(sizeBytes) / (1024 * 1024)
-        let sizeText = mb >= 1024 ? String(format: "%.2f GB", mb / 1024) : String(format: "%.0f MB", mb)
-        return "\(tag)（\(sizeText)\(bundled ? " · 内置" : "")）"
-    }
-}
-
-private final class ModelDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let onProgress: @Sendable (Int64, Int64) -> Void
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
-    private var downloadedFile: URL?
-    private var lastResponse: URLResponse?
-
-    init(onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
-        self.onProgress = onProgress
-    }
-
-    func setContinuation(_ continuation: CheckedContinuation<(URL, URLResponse), Error>) {
-        lock.lock()
-        self.continuation = continuation
-        lock.unlock()
-    }
-
-    private func finish(_ result: Result<(URL, URLResponse), Error>) {
-        lock.lock()
-        let cont = continuation
-        continuation = nil
-        lock.unlock()
-        cont?.resume(with: result)
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
-                    totalBytesExpectedToWrite: Int64) {
-        onProgress(totalBytesWritten, totalBytesExpectedToWrite)
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                    didFinishDownloadingTo location: URL) {
-        let tempCopy = FileManager.default.temporaryDirectory
-            .appendingPathComponent("winure-whisper-dl-\(UUID().uuidString).bin")
-        do {
-            try FileManager.default.moveItem(at: location, to: tempCopy)
-            lock.lock()
-            downloadedFile = tempCopy
-            lastResponse = downloadTask.response
-            lock.unlock()
-        } catch {
-            finish(.failure(error))
-        }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        lock.lock()
-        let file = downloadedFile
-        let response = lastResponse ?? task.response
-        downloadedFile = nil
-        lock.unlock()
-        if let error {
-            if let file { try? FileManager.default.removeItem(at: file) }
-            finish(.failure(error))
-        } else if let file, let response {
-            finish(.success((file, response)))
-        } else {
-            finish(.failure(ProposalError.invalid("模型下载失败，请检查网络后重试。")))
-        }
-    }
-}
-
-@MainActor
-final class WhisperManager: ObservableObject {
-    static let shared = WhisperManager()
-
-    nonisolated static let defaultModelFilename = "ggml-large-v3-turbo-q5_0.bin"
-    nonisolated static let defaultModelSHA256 = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
-    nonisolated static let defaultModelURL = URL(
-        string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
-    )!
-    private nonisolated static let ggmlMagic = Data([0x6c, 0x6d, 0x67, 0x67]) // "ggml"
-
-    @Published private(set) var executableURL: URL?
-    @Published private(set) var models: [WhisperModelInfo] = []
-    @Published private(set) var isBusy = false
-    @Published private(set) var progress: Double?
-    @Published private(set) var statusMessage: String?
-    @Published private(set) var lastError: String?
-
-    private var activeTask: Task<WhisperModelInfo, Error>?
-
-    var isReady: Bool { executableURL != nil && !models.isEmpty }
-
-    private init() {
-        refresh()
-    }
-
-    func refresh() {
-        executableURL = Self.findExecutable()
-        models = Self.discoverModels()
-    }
-
-    func selectedModel(preferred: String = "") -> WhisperModelInfo? {
-        if models.isEmpty { refresh() }
-        if !preferred.isEmpty, let exact = models.first(where: { $0.filename == preferred }) {
-            return exact
-        }
-        return models.first { $0.filename.lowercased().contains("large-v3-turbo") } ?? models.first
-    }
-
-    func cancelOperation() {
-        guard isBusy else { return }
-        statusMessage = "正在取消…"
-        activeTask?.cancel()
-    }
-
-    @discardableResult
-    func downloadDefaultModel() async throws -> WhisperModelInfo {
-        guard !isBusy else {
-            throw ProposalError.invalid("已有模型下载或导入任务正在进行中。")
-        }
-        isBusy = true
-        progress = nil
-        statusMessage = "正在连接模型下载源…"
-        lastError = nil
-
-        let task = Task<WhisperModelInfo, Error> {
-            let (tempFile, response) = try await Self.downloadFile(from: Self.defaultModelURL) { written, expected in
-                Task { @MainActor in
-                    guard self.isBusy, self.statusMessage != "正在取消…" else { return }
-                    let writtenMB = Double(written) / (1024 * 1024)
-                    if expected > 0 {
-                        let expectedMB = Double(expected) / (1024 * 1024)
-                        let pct = min(1.0, max(0.0, Double(written) / Double(expected)))
-                        self.progress = pct
-                        self.statusMessage = String(format: "正在下载默认模型 · %.0f%%（%.0f / %.0f MB）", pct * 100, writtenMB, expectedMB)
-                    } else {
-                        self.progress = nil
-                        self.statusMessage = String(format: "正在下载默认模型（已下载 %.0f MB）…", writtenMB)
-                    }
-                }
-            }
-            defer { try? FileManager.default.removeItem(at: tempFile) }
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                throw ProposalError.invalid("模型下载失败，请检查网络后重试。")
-            }
-            try Task.checkCancellation()
-            self.progress = nil
-            self.statusMessage = "正在校验模型完整性（SHA-256）…"
-            let destination = try await Self.installModelFile(
-                from: tempFile,
-                destinationFilename: Self.defaultModelFilename,
-                expectedSHA256: Self.defaultModelSHA256
-            )
-            self.refresh()
-            guard let installed = self.models.first(where: { $0.filename == destination.lastPathComponent }) else {
-                throw ProposalError.invalid("模型安装后未能加载，请重试。")
-            }
-            return installed
-        }
-
-        activeTask = task
-        defer {
-            activeTask = nil
-            isBusy = false
-            progress = nil
-            statusMessage = nil
-        }
-        do {
-            let result = try await task.value
-            lastError = nil
-            return result
-        } catch {
-            if !Task.isCancelled && !(error is CancellationError) {
-                lastError = error.localizedDescription
-            }
-            throw error
-        }
-    }
-
-    @discardableResult
-    func importModel(from source: URL) async throws -> WhisperModelInfo {
-        guard !isBusy else {
-            throw ProposalError.invalid("已有模型下载或导入任务正在进行中。")
-        }
-        guard source.pathExtension.lowercased() == "bin" else {
-            throw ProposalError.invalid("请选择 whisper.cpp 支持的 GGML .bin 模型。")
-        }
-        isBusy = true
-        progress = nil
-        statusMessage = "正在校验并导入模型…"
-        lastError = nil
-
-        let filename = source.lastPathComponent
-        let task = Task<WhisperModelInfo, Error> {
-            let destination = try await Self.installModelFile(
-                from: source,
-                destinationFilename: filename,
-                expectedSHA256: nil
-            )
-            self.refresh()
-            guard let imported = self.models.first(where: { $0.filename == destination.lastPathComponent }) else {
-                throw ProposalError.invalid("模型导入后未能加载，请重试。")
-            }
-            return imported
-        }
-
-        activeTask = task
-        defer {
-            activeTask = nil
-            isBusy = false
-            progress = nil
-            statusMessage = nil
-        }
-        do {
-            let result = try await task.value
-            lastError = nil
-            return result
-        } catch {
-            if !Task.isCancelled && !(error is CancellationError) {
-                lastError = error.localizedDescription
-            }
-            throw error
-        }
-    }
-
-    private nonisolated static func downloadFile(
-        from url: URL,
-        onProgress: @escaping @Sendable (Int64, Int64) -> Void
-    ) async throws -> (URL, URLResponse) {
-        let delegate = ModelDownloadDelegate(onProgress: onProgress)
-        let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
-        let downloadTask = session.downloadTask(with: url)
-        return try await withTaskCancellationHandler {
-            defer { session.finishTasksAndInvalidate() }
-            return try await withCheckedThrowingContinuation { continuation in
-                delegate.setContinuation(continuation)
-                downloadTask.resume()
-            }
-        } onCancel: {
-            downloadTask.cancel()
-            session.invalidateAndCancel()
-        }
-    }
-
-    private nonisolated static func installModelFile(
-        from source: URL,
-        destinationFilename: String,
-        expectedSHA256: String?
-    ) async throws -> URL {
-        let worker = Task.detached(priority: .utility) {
-            let files = FileManager.default
-            let modelsDir = try StoragePaths.root().appendingPathComponent("Models", isDirectory: true)
-            try files.createDirectory(at: modelsDir, withIntermediateDirectories: true)
-
-            let staged = modelsDir.appendingPathComponent(".model-\(UUID().uuidString)")
-            defer { try? files.removeItem(at: staged) }
-
-            try Task.checkCancellation()
-            try files.copyItem(at: source, to: staged)
-
-            let reader = try FileHandle(forReadingFrom: staged)
-            defer { try? reader.close() }
-
-            guard let header = try reader.read(upToCount: 4),
-                  header == Self.ggmlMagic,
-                  let size = try staged.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                  size > 1_000_000 else {
-                throw ProposalError.invalid("请选择 whisper.cpp 支持的 GGML .bin 模型。")
-            }
-
-            if let expectedSHA256 {
-                var hash = SHA256()
-                hash.update(data: header)
-                while let chunk = try reader.read(upToCount: 1_048_576), !chunk.isEmpty {
-                    try Task.checkCancellation()
-                    hash.update(data: chunk)
-                }
-                let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
-                guard digest == expectedSHA256 else {
-                    throw ProposalError.invalid("模型校验未通过（SHA-256 不匹配），请重新下载。")
-                }
-            }
-
-            try Task.checkCancellation()
-            let destination = modelsDir.appendingPathComponent(destinationFilename)
-            if files.fileExists(atPath: destination.path) {
-                _ = try files.replaceItemAt(destination, withItemAt: staged)
-            } else {
-                try files.moveItem(at: staged, to: destination)
-            }
-            return destination
-        }
-        return try await withTaskCancellationHandler(
-            operation: { try await worker.value },
-            onCancel: { worker.cancel() }
-        )
-    }
-
-    nonisolated static func findExecutable() -> URL? {
-        let files = FileManager.default
-        let cwd = URL(fileURLWithPath: files.currentDirectoryPath, isDirectory: true)
-        let candidates = [
-            Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/whisper-cli"),
-            cwd.appendingPathComponent("Vendor/whisper/whisper-cli"),
-            URL(fileURLWithPath: "/opt/homebrew/bin/whisper-cli"),
-            URL(fileURLWithPath: "/usr/local/bin/whisper-cli")
-        ]
-        return candidates.first { files.isExecutableFile(atPath: $0.path) }?.standardizedFileURL
-    }
-
-    nonisolated static func discoverModels() -> [WhisperModelInfo] {
-        let files = FileManager.default
-        var dirs: [(URL, Bool)] = []
-        if let userRoot = try? StoragePaths.root() {
-            dirs.append((userRoot.appendingPathComponent("Models", isDirectory: true), false))
-        }
-        if let res = Bundle.main.resourceURL?.appendingPathComponent("Models", isDirectory: true) {
-            dirs.append((res, true))
-        }
-
-        var seen: Set<String> = []
-        var found: [WhisperModelInfo] = []
-        for (dir, bundled) in dirs {
-            guard let items = try? files.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey], options: .skipsHiddenFiles) else {
-                continue
-            }
-            for item in items where item.pathExtension.lowercased() == "bin" {
-                let name = item.lastPathComponent
-                guard !seen.contains(name) else { continue }
-                let size = (try? item.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
-                guard size > 1_000_000 else { continue }
-                seen.insert(name)
-                found.append(WhisperModelInfo(filename: name, url: item.standardizedFileURL, sizeBytes: size, bundled: bundled))
-            }
-        }
-        return found.sorted { $0.sizeBytes > $1.sizeBytes }
-    }
-}
-
 enum ASREngineChoice: String, CaseIterable, Identifiable {
-    case whisper
+    case bailian
     case apple
 
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .whisper: "内置 Whisper C++（离线高精 · 推荐）"
+        case .bailian: "阿里百炼云端 ASR（DashScope · 推荐）"
         case .apple: "macOS 系统听写（需开启系统听写）"
         }
+    }
+}
+
+struct BailianASRConfig: Equatable {
+    static let apiKeyKey = "bailianAPIKey"
+    static let workspaceIDKey = "bailianWorkspaceID"
+    static let baseURLKey = "bailianBaseURL"
+    static let modelKey = "bailianASRModel"
+    static let diarizationKey = "bailianDiarization"
+    static let waveformAlignKey = "bailianWaveformAlign"
+
+    static let defaultBaseURL = "https://dashscope.aliyuncs.com"
+    static let intlBaseURL = "https://dashscope-intl.aliyuncs.com"
+    static let defaultModel = "paraformer-v2"
+
+    var apiKey: String
+    var workspaceID: String
+    var baseURL: String
+    var model: String
+    var diarizationEnabled: Bool
+    var waveformAlignmentEnabled: Bool
+
+    static var envAPIKey: String {
+        (ProcessInfo.processInfo.environment["DASHSCOPE_API_KEY"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static var envWorkspaceID: String {
+        (ProcessInfo.processInfo.environment["DASHSCOPE_WORKSPACE_ID"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func load() -> BailianASRConfig {
+        let defaults = UserDefaults.standard
+        let storedKey = (defaults.string(forKey: apiKeyKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let storedWS = (defaults.string(forKey: workspaceIDKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let storedBase = (defaults.string(forKey: baseURLKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let storedModel = (defaults.string(forKey: modelKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let diarization = defaults.object(forKey: diarizationKey) == nil ? true : defaults.bool(forKey: diarizationKey)
+        let align = defaults.object(forKey: waveformAlignKey) == nil ? true : defaults.bool(forKey: waveformAlignKey)
+        return BailianASRConfig(
+            apiKey: storedKey.isEmpty ? envAPIKey : storedKey,
+            workspaceID: storedWS.isEmpty ? envWorkspaceID : storedWS,
+            baseURL: storedBase.isEmpty ? defaultBaseURL : storedBase,
+            model: storedModel.isEmpty ? defaultModel : storedModel,
+            diarizationEnabled: diarization,
+            waveformAlignmentEnabled: align
+        )
+    }
+
+    var normalizedBaseURL: String {
+        var trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { trimmed = Self.defaultBaseURL }
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        return trimmed
+    }
+
+    var isConfigured: Bool { !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    func applyAuthHeaders(to request: inout URLRequest) {
+        request.setValue("Bearer \(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
+        let ws = workspaceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ws.isEmpty {
+            request.setValue(ws, forHTTPHeaderField: "X-DashScope-WorkSpace")
+        }
+    }
+
+    static func testConnection(config: BailianASRConfig) async throws -> String {
+        guard config.isConfigured else {
+            throw ProposalError.invalid("请先填写阿里百炼 API Key（或在系统环境中配置 DASHSCOPE_API_KEY）。")
+        }
+        let model = config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? defaultModel : config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        var components = URLComponents(string: "\(config.normalizedBaseURL)/api/v1/uploads")
+        components?.queryItems = [
+            URLQueryItem(name: "action", value: "getPolicy"),
+            URLQueryItem(name: "model", value: model)
+        ]
+        guard let url = components?.url else {
+            throw ProposalError.invalid("阿里百炼 Base URL 格式无效：\(config.normalizedBaseURL)")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 15
+        config.applyAuthHeaders(to: &req)
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let body = String(data: data, encoding: .utf8) ?? ""
+            throw ProposalError.invalid("连接失败（HTTP \(status)）：\(body.prefix(240))")
+        }
+        return "连接成功！已通过百炼鉴权（模型：\(model)\(config.workspaceID.isEmpty ? "" : " · Workspace: \(config.workspaceID)")）。"
     }
 }
 
@@ -383,185 +116,447 @@ final class SpeechCaptions {
         preferredModel: String? = nil,
         onProgress: (@MainActor (String) -> Void)? = nil
     ) async throws -> TimedTranscript {
+        _ = preferredModel
         let resolvedEngine: ASREngineChoice = engine
             ?? ASREngineChoice(rawValue: UserDefaults.standard.string(forKey: "asrEngine") ?? "")
-            ?? .whisper
-        let savedModel = preferredModel ?? UserDefaults.standard.string(forKey: "whisperSelectedModel") ?? ""
+            ?? .bailian
 
-        if resolvedEngine == .whisper,
-           let binary = WhisperManager.shared.executableURL ?? WhisperManager.findExecutable(),
-           let model = WhisperManager.shared.selectedModel(preferred: savedModel) {
-            return try await prepareWithWhisper(
-                source: source,
-                locale: locale,
-                executable: binary,
-                modelURL: model.url,
-                onProgress: onProgress
-            )
+        if resolvedEngine == .bailian {
+            let config = BailianASRConfig.load()
+            guard config.isConfigured else {
+                throw ProposalError.invalid("当前已选择「阿里百炼云端 ASR」，请先点击「语音转写设置」填写 API Key（或配置环境变量 DASHSCOPE_API_KEY）。")
+            }
+            return try await prepareWithBailian(source: source, locale: locale, config: config, onProgress: onProgress)
         }
 
-        if resolvedEngine == .whisper {
-            // Fall back to Apple speech if Whisper binary or model is absent
-            onProgress?("未找到 Whisper 模型，回退至系统语音识别…")
-        }
         return try await prepareWithAppleSpeech(source: source, locale: locale, onProgress: onProgress)
     }
 
-    // MARK: - Whisper C++ Native Offline Engine
+    // MARK: - Alibaba Bailian (DashScope) Cloud ASR Engine
 
-    private func prepareWithWhisper(
+    private struct BailianPolicyResponse: Decodable {
+        struct PolicyData: Decodable {
+            let upload_host: String
+            let upload_dir: String
+            let oss_access_key_id: String
+            let policy: String
+            let signature: String
+            let x_oss_object_acl: String?
+            let x_oss_forbid_overwrite: String?
+        }
+        let data: PolicyData
+    }
+
+    private struct BailianTaskSubmitResponse: Decodable {
+        struct Output: Decodable {
+            let task_id: String
+            let task_status: String?
+        }
+        let output: Output
+    }
+
+    private struct BailianTaskStatusResponse: Decodable {
+        struct ResultItem: Decodable {
+            let file_url: String?
+            let transcription_url: String?
+            let subtask_status: String?
+            let message: String?
+        }
+        struct Output: Decodable {
+            let task_id: String?
+            let task_status: String
+            let message: String?
+            let code: String?
+            let results: [ResultItem]?
+        }
+        let output: Output
+    }
+
+    private struct BailianTranscriptPayload: Decodable {
+        struct Word: Decodable {
+            let begin_time: Double
+            let end_time: Double
+            let text: String
+            let punctuation: String?
+        }
+        struct Sentence: Decodable {
+            let begin_time: Double
+            let end_time: Double
+            let text: String
+            let speaker_id: Int?
+            let words: [Word]?
+        }
+        struct TranscriptTrack: Decodable {
+            let channel_id: Int?
+            let text: String?
+            let sentences: [Sentence]?
+        }
+        let transcripts: [TranscriptTrack]?
+    }
+
+    private func prepareWithBailian(
         source: URL,
         locale: Locale,
-        executable: URL,
-        modelURL: URL,
+        config: BailianASRConfig,
         onProgress: (@MainActor (String) -> Void)?
     ) async throws -> TimedTranscript {
-        onProgress?("正在提取 16kHz 音频轨…")
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("winure-whisper-\(UUID().uuidString.prefix(8))", isDirectory: true)
+            .appendingPathComponent("winure-bailian-\(UUID().uuidString.prefix(8))", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let wavURL = tempDir.appendingPathComponent("input.wav")
-        try await Self.extractPCM16kMonoWAV(from: source, to: wavURL, startTime: nil, duration: nil)
+        onProgress?("正在抽取压缩音频…")
+        let audioFile = try await Self.extractCompressedAudio(from: source, in: tempDir)
         try Task.checkCancellation()
 
-        let outputPrefix = tempDir.appendingPathComponent("result")
-        let langCode = Self.whisperLanguageCode(for: locale)
-        let threads = max(4, min(8, ProcessInfo.processInfo.activeProcessorCount))
+        let model = config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? BailianASRConfig.defaultModel
+            : config.model.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        var args = [
-            "-m", modelURL.path,
-            "-f", wavURL.path,
-            "-l", langCode,
-            "-oj",
-            "-of", outputPrefix.path,
-            "-t", "\(threads)",
-            "-sns",
-            "-pp"
-        ]
-        if langCode == "zh" {
-            args += ["--prompt", "以下是普通话的句子，使用简体中文。"]
+        onProgress?("正在向阿里百炼申请临时上传凭证…")
+        let policy = try await Self.fetchBailianUploadPolicy(config: config, model: model)
+        try Task.checkCancellation()
+
+        onProgress?("正在上传音频至百炼临时存储…")
+        let ossURI = try await Self.uploadAudioToBailianOSS(fileURL: audioFile, policy: policy)
+        try Task.checkCancellation()
+
+        onProgress?("正在提交阿里百炼转写任务（\(model)）…")
+        let taskID = try await Self.submitBailianTranscription(
+            ossURI: ossURI,
+            model: model,
+            locale: locale,
+            config: config
+        )
+
+        onProgress?("阿里百炼云端识别中…")
+        let transcriptionURL = try await Self.pollBailianTask(
+            taskID: taskID,
+            config: config,
+            onProgress: onProgress
+        )
+        try Task.checkCancellation()
+
+        onProgress?("正在下载并解析词级时间戳…")
+        let (resultData, resultResp) = try await URLSession.shared.data(from: transcriptionURL)
+        let resultStatus = (resultResp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(resultStatus) else {
+            throw ProposalError.invalid("下载百炼转写结果失败（HTTP \(resultStatus)）。")
         }
 
-        onProgress?("Whisper 正在离线转写（Metal GPU 加速）…")
-        let stderrText = try await Self.runWhisperProcess(executable: executable, arguments: args) { percent in
-            Task { @MainActor in onProgress?("Whisper 离线转写中 \(percent)%…") }
-        }
-
-        let jsonURL = URL(fileURLWithPath: outputPrefix.path + ".json")
-        guard FileManager.default.fileExists(atPath: jsonURL.path) else {
-            let detail = stderrText.split(separator: "\n").suffix(4).joined(separator: " ")
-            throw ProposalError.invalid("Whisper 未生成识别结果：\(detail.isEmpty ? "请检查音频轨是否有效" : detail)")
-        }
-
-        let data = try Data(contentsOf: jsonURL)
-        let segments = try Self.parseWhisperJSON(data)
+        var segments = try Self.parseBailianTranscript(resultData)
         guard !segments.isEmpty else {
-            throw ProposalError.invalid("Whisper 未在音频中检测到清晰语音。")
+            throw ProposalError.invalid("阿里百炼未在音频中检测到清晰语音。")
         }
+
+        if config.waveformAlignmentEnabled {
+            onProgress?("正在按音频能量谷值精修词级切口…")
+            if let aligned = try? await Self.alignSegmentsToEnergyValleys(segments, source: source) {
+                segments = aligned
+            }
+        }
+
         return TimedTranscript(source: source, segments: segments)
     }
 
-    private nonisolated static func whisperLanguageCode(for locale: Locale) -> String {
-        let id = locale.identifier.lowercased()
-        if id == "auto" || id.isEmpty { return "auto" }
-        if id.hasPrefix("zh") { return "zh" }
-        if id.hasPrefix("en") { return "en" }
-        if id.hasPrefix("ja") { return "ja" }
-        if id.hasPrefix("ko") { return "ko" }
-        if id.hasPrefix("fr") { return "fr" }
-        if id.hasPrefix("de") { return "de" }
-        if id.hasPrefix("es") { return "es" }
-        return "auto"
-    }
-
-    private nonisolated static func runWhisperProcess(
-        executable: URL,
-        arguments: [String],
-        onPercent: @escaping @Sendable (Int) -> Void
-    ) async throws -> String {
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        process.standardInput = FileHandle.nullDevice
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-
-        return try await withTaskCancellationHandler {
-            try await Task.detached(priority: .userInitiated) {
-                try process.run()
-                var stderrAccum = Data()
-                let errHandle = errPipe.fileHandleForReading
-                let outHandle = outPipe.fileHandleForReading
-
-                // Drain stdout in background to prevent pipe backpressure
-                let outDrain = DispatchQueue.global(qos: .utility)
-                outDrain.async { _ = try? outHandle.readToEnd() }
-
-                while true {
-                    let chunk = errHandle.availableData
-                    if chunk.isEmpty { break }
-                    stderrAccum.append(chunk)
-                    if let text = String(data: chunk, encoding: .utf8) {
-                        for line in text.components(separatedBy: CharacterSet.newlines) where line.contains("progress =") {
-                            if let range = line.range(of: "progress =") {
-                                let tail = line[range.upperBound...].trimmingCharacters(in: .whitespaces)
-                                let digits = tail.prefix { $0.isNumber }
-                                if let pct = Int(digits) { onPercent(min(100, max(0, pct))) }
-                            }
-                        }
-                    }
-                }
-                process.waitUntilExit()
-                let stderrStr = String(decoding: stderrAccum, as: UTF8.self)
-                if process.terminationStatus != 0 {
-                    let snippet = stderrStr.split(separator: "\n").suffix(4).joined(separator: " ")
-                    throw ProposalError.invalid("Whisper 进程退出异常（\(process.terminationStatus)）：\(snippet)")
-                }
-                return stderrStr
-            }.value
-        } onCancel: {
-            if process.isRunning { process.terminate() }
-        }
-    }
-
-    private struct WhisperJSONOutput: Decodable {
-        struct Item: Decodable {
-            struct Offsets: Decodable {
-                let from: Int
-                let to: Int
+    private nonisolated static func extractCompressedAudio(from source: URL, in tempDir: URL) async throws -> URL {
+        let m4aURL = tempDir.appendingPathComponent("audio-\(UUID().uuidString.prefix(6)).m4a")
+        let asset = AVURLAsset(url: source)
+        if let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) {
+            if (try? await exporter.export(to: m4aURL, as: .m4a)) != nil,
+               let attrs = try? FileManager.default.attributesOfItem(atPath: m4aURL.path),
+               let size = attrs[.size] as? Int, size > 100 {
+                return m4aURL
             }
-            let offsets: Offsets
-            let text: String
         }
-        let transcription: [Item]
+        let wavURL = tempDir.appendingPathComponent("audio-\(UUID().uuidString.prefix(6)).wav")
+        try await extractPCM16kMonoWAV(from: source, to: wavURL, startTime: nil, duration: nil)
+        return wavURL
     }
 
-    nonisolated static func parseWhisperJSON(_ data: Data) throws -> [TimedTranscript.Segment] {
-        let decoded = try JSONDecoder().decode(WhisperJSONOutput.self, from: data)
+    private nonisolated static func fetchBailianUploadPolicy(
+        config: BailianASRConfig,
+        model: String
+    ) async throws -> BailianPolicyResponse.PolicyData {
+        var components = URLComponents(string: "\(config.normalizedBaseURL)/api/v1/uploads")
+        components?.queryItems = [
+            URLQueryItem(name: "action", value: "getPolicy"),
+            URLQueryItem(name: "model", value: model)
+        ]
+        guard let url = components?.url else {
+            throw ProposalError.invalid("阿里百炼上传地址无效：\(config.normalizedBaseURL)")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 30
+        config.applyAuthHeaders(to: &request)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let body = String(data: data, encoding: .utf8) ?? ""
+            throw ProposalError.invalid("获取百炼上传凭证失败（HTTP \(status)）：\(body.prefix(240))")
+        }
+        return try JSONDecoder().decode(BailianPolicyResponse.self, from: data).data
+    }
+
+    private nonisolated static func uploadAudioToBailianOSS(
+        fileURL: URL,
+        policy: BailianPolicyResponse.PolicyData
+    ) async throws -> String {
+        guard let uploadURL = URL(string: policy.upload_host) else {
+            throw ProposalError.invalid("百炼返回的 OSS 上传地址无效：\(policy.upload_host)")
+        }
+        let fileName = fileURL.lastPathComponent
+        let cleanDir = policy.upload_dir.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let objectKey = cleanDir.isEmpty ? fileName : "\(cleanDir)/\(fileName)"
+        let fileData = try Data(contentsOf: fileURL)
+        let mimeType = fileURL.pathExtension.lowercased() == "m4a" ? "audio/mp4" : "audio/wav"
+
+        let boundary = "WinureChatCutBoundary-\(UUID().uuidString)"
+        var body = Data()
+        func appendField(_ name: String, _ value: String) {
+            body.append(Data("--\(boundary)\r\n".utf8))
+            body.append(Data("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8))
+            body.append(Data("\(value)\r\n".utf8))
+        }
+        appendField("OSSAccessKeyId", policy.oss_access_key_id)
+        appendField("policy", policy.policy)
+        appendField("Signature", policy.signature)
+        appendField("key", objectKey)
+        if let acl = policy.x_oss_object_acl, !acl.isEmpty {
+            appendField("x-oss-object-acl", acl)
+        }
+        if let forbid = policy.x_oss_forbid_overwrite, !forbid.isEmpty {
+            appendField("x-oss-forbid-overwrite", forbid)
+        }
+        appendField("success_action_status", "200")
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\n".utf8))
+        body.append(Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
+        body.append(fileData)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+        var request = URLRequest(url: uploadURL)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 180
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        let (respData, response) = try await URLSession.shared.upload(for: request, from: body)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let msg = String(data: respData, encoding: .utf8) ?? ""
+            throw ProposalError.invalid("上传音频至百炼 OSS 失败（HTTP \(status)）：\(msg.prefix(240))")
+        }
+        return "oss://\(objectKey)"
+    }
+
+    private nonisolated static func bailianLanguageHints(for locale: Locale) -> [String] {
+        let id = locale.identifier.lowercased()
+        if id == "auto" || id.isEmpty { return ["zh", "en"] }
+        if id.hasPrefix("zh") { return ["zh", "en"] }
+        if id.hasPrefix("en") { return ["en"] }
+        if id.hasPrefix("ja") { return ["ja"] }
+        if id.hasPrefix("ko") { return ["ko"] }
+        if id.hasPrefix("fr") { return ["fr"] }
+        if id.hasPrefix("de") { return ["de"] }
+        if id.hasPrefix("es") { return ["es"] }
+        return ["zh", "en"]
+    }
+
+    private nonisolated static func submitBailianTranscription(
+        ossURI: String,
+        model: String,
+        locale: Locale,
+        config: BailianASRConfig
+    ) async throws -> String {
+        guard let url = URL(string: "\(config.normalizedBaseURL)/api/v1/services/audio/asr/transcription") else {
+            throw ProposalError.invalid("阿里百炼转写接口地址无效。")
+        }
+        var parameters: [String: Any] = [
+            "language_hints": bailianLanguageHints(for: locale)
+        ]
+        if config.diarizationEnabled {
+            parameters["diarization_enabled"] = true
+        }
+        let payload: [String: Any] = [
+            "model": model,
+            "input": ["file_urls": [ossURI]],
+            "parameters": parameters
+        ]
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("enable", forHTTPHeaderField: "X-DashScope-Async")
+        request.setValue("enable", forHTTPHeaderField: "X-DashScope-OssResourceResolve")
+        config.applyAuthHeaders(to: &request)
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let msg = String(data: data, encoding: .utf8) ?? ""
+            throw ProposalError.invalid("提交阿里百炼转写任务失败（HTTP \(status)）：\(msg.prefix(260))")
+        }
+        let decoded = try JSONDecoder().decode(BailianTaskSubmitResponse.self, from: data)
+        return decoded.output.task_id
+    }
+
+    private nonisolated static func pollBailianTask(
+        taskID: String,
+        config: BailianASRConfig,
+        onProgress: (@MainActor (String) -> Void)?
+    ) async throws -> URL {
+        guard let url = URL(string: "\(config.normalizedBaseURL)/api/v1/tasks/\(taskID)") else {
+            throw ProposalError.invalid("无效的任务查询地址。")
+        }
+        let start = Date()
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            attempt += 1
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 20
+            config.applyAuthHeaders(to: &request)
+
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(status) else {
+                let msg = String(data: data, encoding: .utf8) ?? ""
+                throw ProposalError.invalid("查询百炼任务失败（HTTP \(status)）：\(msg.prefix(240))")
+            }
+
+            let decoded = try JSONDecoder().decode(BailianTaskStatusResponse.self, from: data)
+            let state = decoded.output.task_status.uppercased()
+            if state == "SUCCEEDED" {
+                if let urlStr = decoded.output.results?.first?.transcription_url,
+                   let resultURL = URL(string: urlStr) {
+                    return resultURL
+                }
+                let detail = decoded.output.results?.first?.message ?? decoded.output.message ?? "未返回结果地址"
+                throw ProposalError.invalid("阿里百炼转写完成但无有效结果：\(detail)")
+            }
+            if state == "FAILED" || state == "CANCELED" || state == "UNKNOWN" {
+                let detail = decoded.output.message ?? decoded.output.results?.first?.message ?? state
+                throw ProposalError.invalid("阿里百炼转写失败：\(detail)")
+            }
+            let elapsed = Int(Date().timeIntervalSince(start))
+            await MainActor.run {
+                onProgress?("阿里百炼云端识别中（已耗时 \(elapsed)s）…")
+            }
+            if elapsed > 1800 {
+                throw ProposalError.invalid("阿里百炼转写超时（超过 30 分钟）。")
+            }
+            try await Task.sleep(nanoseconds: attempt < 5 ? 1_200_000_000 : 2_000_000_000)
+        }
+    }
+
+    private nonisolated static func parseBailianTranscript(_ data: Data) throws -> [TimedTranscript.Segment] {
+        let payload = try JSONDecoder().decode(BailianTranscriptPayload.self, from: data)
         var segments: [TimedTranscript.Segment] = []
-        for item in decoded.transcription {
-            let cleaned = cleanWhisperText(item.text)
-            guard !cleaned.isEmpty else { continue }
-            let start = max(0, Double(item.offsets.from) / 1000.0)
-            let rawEnd = Double(item.offsets.to) / 1000.0
-            let end = rawEnd > start ? rawEnd : start + 0.15
-            let seg = TimedTranscript.Segment(start: start, end: end, text: cleaned)
-            if seg.isValid { segments.append(seg) }
+        for track in payload.transcripts ?? [] {
+            for sentence in track.sentences ?? [] {
+                let speakerLabel = sentence.speaker_id.map { "说话人 \($0 + 1)" }
+                if let words = sentence.words, !words.isEmpty {
+                    for word in words {
+                        let text = (word.text + (word.punctuation ?? "")).trimmingCharacters(in: .whitespacesAndNewlines)
+                        let s = max(0, word.begin_time / 1000.0)
+                        let e = max(s + 0.04, word.end_time / 1000.0)
+                        let seg = TimedTranscript.Segment(start: s, end: e, text: text, speaker: speakerLabel)
+                        if seg.isValid { segments.append(seg) }
+                    }
+                } else {
+                    let text = sentence.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let s = max(0, sentence.begin_time / 1000.0)
+                    let e = max(s + 0.08, sentence.end_time / 1000.0)
+                    let seg = TimedTranscript.Segment(start: s, end: e, text: text, speaker: speakerLabel)
+                    if seg.isValid { segments.append(seg) }
+                }
+            }
         }
         return segments
     }
 
-    private nonisolated static func cleanWhisperText(_ raw: String) -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ignored = ["[BLANK_AUDIO]", "(BLANK_AUDIO)", "[音乐]", "[掌声]", "(音乐)", "(笑声)", "[Silence]", "[Music]"]
-        for marker in ignored {
-            text = text.replacingOccurrences(of: marker, with: "", options: .caseInsensitive)
+    /// Refines word/segment cut edges within ±60ms toward local audio energy valleys so transcript cuts don't clip syllables.
+    private nonisolated static func alignSegmentsToEnergyValleys(
+        _ segments: [TimedTranscript.Segment],
+        source: URL
+    ) async throws -> [TimedTranscript.Segment] {
+        let asset = AVURLAsset(url: source)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        guard !tracks.isEmpty else { return segments }
+        let reader = try AVAssetReader(asset: asset)
+        let sampleRate = 8_000
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
+        let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
+        guard reader.canAdd(output) else { return segments }
+        reader.add(output)
+        guard reader.startReading() else { return segments }
+
+        let binSamples = 80 // 10ms per bin at 8kHz
+        var energies: [Float] = []
+        var accum: Float = 0
+        var count = 0
+
+        while let sb = output.copyNextSampleBuffer() {
+            guard let block = CMSampleBufferGetDataBuffer(sb) else { continue }
+            var length = 0
+            var ptr: UnsafeMutablePointer<Int8>?
+            guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length, dataPointerOut: &ptr) == kCMBlockBufferNoErr,
+                  let ptr, length >= 2 else { continue }
+            let sampleCount = length / 2
+            ptr.withMemoryRebound(to: Int16.self, capacity: sampleCount) { samples in
+                for i in 0..<sampleCount {
+                    let v = Float(samples[i]) / 32768.0
+                    accum += v * v
+                    count += 1
+                    if count >= binSamples {
+                        energies.append(accum / Float(count))
+                        accum = 0
+                        count = 0
+                    }
+                }
+            }
         }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !energies.isEmpty else { return segments }
+
+        func snapToValley(_ time: Double, lowerBound: Double, upperBound: Double) -> Double {
+            let bin = Int((time * 100.0).rounded())
+            let minBin = max(0, max(Int((lowerBound * 100.0).rounded()), bin - 5))
+            let maxBin = min(energies.count - 1, min(Int((upperBound * 100.0).rounded()), bin + 5))
+            guard minBin <= maxBin else { return time }
+            var bestBin = bin
+            var bestVal = Float.greatestFiniteMagnitude
+            for b in minBin...maxBin {
+                if energies[b] < bestVal {
+                    bestVal = energies[b]
+                    bestBin = b
+                }
+            }
+            return Double(bestBin) / 100.0
+        }
+
+        var refined = segments
+        for i in refined.indices {
+            let prevEnd = i > 0 ? refined[i - 1].end : 0
+            let nextStart = i + 1 < refined.count ? refined[i + 1].start : refined[i].end + 0.06
+            let seg = refined[i]
+            let newStart = snapToValley(seg.start, lowerBound: prevEnd, upperBound: seg.end - 0.03)
+            let newEnd = snapToValley(seg.end, lowerBound: newStart + 0.03, upperBound: nextStart)
+            if newEnd > newStart + 0.02 {
+                refined[i].start = newStart
+                refined[i].end = newEnd
+            }
+        }
+        return refined
     }
 
     // MARK: - Native AVFoundation 16kHz Mono PCM WAV Extractor
@@ -661,7 +656,7 @@ final class SpeechCaptions {
         let resolvedLocale = locale.identifier == "auto" ? Locale(identifier: "zh-CN") : locale
         guard let recognizer = SFSpeechRecognizer(locale: resolvedLocale), recognizer.isAvailable,
               recognizer.supportsOnDeviceRecognition else {
-            throw ProposalError.invalid("当前系统语言未启用本机听写模型。建议切换到「内置 Whisper C++」离线引擎，或在系统设置 → 键盘 → 听写中开启听写。")
+            throw ProposalError.invalid("当前系统语言未启用本机听写模型。建议在「语音转写设置」切换到「阿里百炼云端 ASR」，或在系统设置 → 键盘 → 听写中开启听写。")
         }
 
         let totalDuration = try await AVURLAsset(url: source).load(.duration).seconds
@@ -723,7 +718,7 @@ final class SpeechCaptions {
                         } else if let error {
                             let desc = error.localizedDescription
                             if desc.localizedCaseInsensitiveContains("Siri and Dictation") {
-                                self.finishApple(.failure(ProposalError.invalid("macOS 系统听写未开启（系统设置 → 键盘 → 听写）。建议在「模型设置」切换到内置 Whisper C++ 离线引擎。")))
+                                self.finishApple(.failure(ProposalError.invalid("macOS 系统听写未开启（系统设置 → 键盘 → 听写）。建议在「语音转写设置」切换到阿里百炼云端 ASR。")))
                             } else {
                                 self.finishApple(.failure(error))
                             }

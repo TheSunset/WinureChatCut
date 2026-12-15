@@ -20,17 +20,13 @@ if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
     exit 1
 fi
 
-for executable in MacOS/WinureChatCut Helpers/whisper-cli Helpers/winurechatcut-mcp Helpers/winurechatcut-codex-supervisor; do
+for executable in MacOS/WinureChatCut Helpers/winurechatcut-mcp Helpers/winurechatcut-codex-supervisor; do
     architectures="$(xcrun lipo -archs "$app/Contents/$executable")"
     if [[ "$architectures" != arm64 ]]; then
         echo "error: $executable 必须仅包含 arm64，实际为 $architectures。" >&2
         exit 1
     fi
 done
-if [[ -n "$(find "$app" -type f \( -iname '*.bin' -o -iname '*.gguf' \) -print -quit)" ]]; then
-    echo "error: 此 DMG 不包含 Whisper 模型。请在 Xcode 清理构建目录后重新归档。" >&2
-    exit 1
-fi
 /usr/bin/codesign --verify --deep --strict "$app"
 
 mkdir -p "$root/dist"

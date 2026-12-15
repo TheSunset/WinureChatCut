@@ -1,0 +1,12 @@
+{
+  "surfaces": [
+    "builtin",
+    "codex-acp",
+    "claude-acp",
+    "codex-external",
+    "external"
+  ],
+  "descriptions": {
+    "builtin": "Transcribe speech in audio or video, including Chinese, into word-timed editable transcripts; add, fix, style or translate subtitles (转录/语音转文字/字幕) in a ChatCut project. Not for OCR or translating spoken audio into a new voice."
+  }
+}

@@ -19,6 +19,7 @@ xcodebuild \
     -scheme WinureChatCut \
     -configuration Release \
     -derivedDataPath "$derivedData" \
+    ARCHS=arm64 \
     build
 
 app="$derivedData/Build/Products/Release/$appName"
@@ -38,15 +39,12 @@ verify_arm64() {
 verify_arm64 "$executable"
 verify_arm64 "$helper"
 verify_arm64 "$supervisor"
-if [[ -x "$app/Contents/Helpers/whisper-cli" ]]; then
-    verify_arm64 "$app/Contents/Helpers/whisper-cli"
-fi
 
 # Ensure ad-hoc deep signature is valid after helper bundling
 codesign --force --sign - "$helper"
 codesign --force --sign - "$supervisor"
-if [[ -x "$app/Contents/Helpers/whisper-cli" ]]; then
-    codesign --force --sign - "$app/Contents/Helpers/whisper-cli"
+if [[ -f "$app/Contents/Resources/Tools/screen-recorder" ]]; then
+    codesign --force --sign - "$app/Contents/Resources/Tools/screen-recorder"
 fi
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"

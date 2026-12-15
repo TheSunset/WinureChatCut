@@ -15,6 +15,7 @@ struct EditProposal: Codable {
             case smoothAudio = "smooth_audio"
             case marker
             case markerRemove = "marker_remove"
+            case saveWritingDoc = "save_writing_doc"
         }
 
         var action: Action
@@ -53,6 +54,8 @@ struct EditProposal: Codable {
         var height: Int?
         var fps: Int?
         var markerID: UUID?
+        var docTitle: String?
+        var docKind: String?
 
         var id: String { description }
         var iconName: String {
@@ -66,6 +69,7 @@ struct EditProposal: Codable {
             case .fade, .zoom, .filter: "camera.filters"
             case .canvas: "aspectratio"
             case .marker: "flag.fill"
+            case .saveWritingDoc: "doc.richtext"
             }
         }
 
@@ -95,6 +99,7 @@ struct EditProposal: Codable {
             case .smoothAudio: String(format: "平滑全轨音频切点（%.0fms 微淡化防爆音）", (fadeIn ?? 0.03) * 1000)
             case .marker: String(format: "在 %.2f 秒添加标记：%@", position ?? 0, text ?? "")
             case .markerRemove: "移除标记 \(markerID?.uuidString.prefix(8) ?? "")"
+            case .saveWritingDoc: "写入工程文档「\(docTitle ?? "未命名剧本")」"
             }
         }
 
@@ -136,6 +141,7 @@ struct EditProposal: Codable {
         var markers: [TimelineMarker]
         var captionStyle: CaptionStyle
         var autoDuckBGM: Bool
+        var writingDocs: [ProjectWritingDoc]
     }
 
     var fingerprint: String?
@@ -143,6 +149,7 @@ struct EditProposal: Codable {
 
     static let operationInstructions = """
     Operations:
+    - save_writing_doc: {"action":"save_writing_doc","docTitle":"剧本或分析标题","docKind":"screenplay|storyboard|note","text":"Markdown/Fountain 正文"} — 将剧本、分镜表或视频拉片分析沉淀为工程文档。
     - place_media (mediaID or mediaName from mediaPool, optional lane, optional position, optional start/end, optional placement: "append"|"insert"|"overwrite")
     - trim (clipID, source start/end)
     - move (clipID, timeline position, optional lane)
@@ -253,6 +260,7 @@ struct EditProposal: Codable {
             markers: document.markers ?? [],
             captionStyle: document.effectiveCaptionStyle,
             autoDuckBGM: document.autoDuckBGM == true,
+            writingDocs: document.writingDocs ?? [],
             lockedTracks: locked
         )
         var next = document
@@ -262,6 +270,7 @@ struct EditProposal: Codable {
         next.markers = applied.markers.isEmpty ? nil : applied.markers
         next.captionStyle = applied.captionStyle == .standard ? nil : applied.captionStyle
         next.autoDuckBGM = applied.autoDuckBGM ? true : nil
+        next.writingDocs = applied.writingDocs.isEmpty ? nil : applied.writingDocs
         return next
     }
 
@@ -269,6 +278,7 @@ struct EditProposal: Codable {
     func applyState(clips: [Clip], captions: [Caption], mediaPool: [Clip] = [],
                     canvas: CanvasSettings, markers: [TimelineMarker],
                     captionStyle: CaptionStyle = .standard, autoDuckBGM: Bool = false,
+                    writingDocs: [ProjectWritingDoc] = [],
                     lockedTracks: Set<Int> = []) throws -> AppliedState {
         let expected = try Self.signature(clips, captions, canvas: canvas, markers: markers)
         let legacyExpected = try Self.signature(clips, captions)
@@ -282,6 +292,7 @@ struct EditProposal: Codable {
         var nextMarkers = markers
         var nextStyle = captionStyle
         var nextAutoDuck = autoDuckBGM
+        var nextWritingDocs = writingDocs
         let availableMedia = mediaPool.isEmpty ? clips : mediaPool
 
         for item in operations {
@@ -412,6 +423,21 @@ struct EditProposal: Codable {
                 nextMarkers.remove(at: index)
                 continue
 
+            case .saveWritingDoc:
+                let title = (item.docTitle ?? "未命名剧本").trimmingCharacters(in: .whitespacesAndNewlines)
+                let body = (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty, !body.isEmpty else {
+                    throw ProposalError.invalid("保存剧本或分析文档需要提供标题和正文内容。")
+                }
+                let kind = ProjectWritingDoc.Kind(rawValue: (item.docKind ?? "").lowercased()) ?? .screenplay
+                if let existingIdx = nextWritingDocs.firstIndex(where: { $0.title == title }) {
+                    nextWritingDocs[existingIdx].kind = kind
+                    nextWritingDocs[existingIdx].content = body
+                    nextWritingDocs[existingIdx].updatedAt = Date()
+                } else {
+                    nextWritingDocs.append(ProjectWritingDoc(title: title, kind: kind, content: body, updatedAt: Date()))
+                }
+                continue
             default:
                 break
             }
@@ -505,7 +531,8 @@ struct EditProposal: Codable {
             canvas: nextCanvas,
             markers: nextMarkers.sorted { $0.time < $1.time },
             captionStyle: nextStyle,
-            autoDuckBGM: nextAutoDuck
+            autoDuckBGM: nextAutoDuck,
+            writingDocs: nextWritingDocs
         )
     }
 

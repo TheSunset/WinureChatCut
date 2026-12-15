@@ -175,6 +175,7 @@ struct TimedTranscript: Codable, Hashable {
         var start: Double
         var end: Double
         var text: String
+        var speaker: String? = nil
 
         var isValid: Bool {
             start.isFinite && end.isFinite && start >= 0 && end > start
@@ -198,7 +199,8 @@ struct TimedTranscript: Codable, Hashable {
             guard end > start else { return nil }
             return Segment(start: (start - clip.start) / rate + offset,
                            end: (end - clip.start) / rate + offset,
-                           text: segment.text)
+                           text: segment.text,
+                           speaker: segment.speaker)
         }
     }
 
@@ -222,16 +224,17 @@ struct TimedTranscript: Codable, Hashable {
             guard !trimmed.isEmpty else { continue }
             if let existing = current {
                 let gap = token.start - existing.end
+                let speakerChanged = existing.speaker != token.speaker
                 let needsSpace = existing.text.last.map(\.isASCII) == true && trimmed.first.map(\.isASCII) == true
                 let joined = existing.text + (needsSpace ? " " : "") + trimmed
-                if gap >= pauseThreshold || joined.count > maxCharacters {
+                if speakerChanged || gap >= pauseThreshold || joined.count > maxCharacters {
                     flush()
-                    current = Segment(start: token.start, end: token.end, text: trimmed)
+                    current = Segment(start: token.start, end: token.end, text: trimmed, speaker: token.speaker)
                 } else {
-                    current = Segment(start: existing.start, end: max(existing.end, token.end), text: joined)
+                    current = Segment(start: existing.start, end: max(existing.end, token.end), text: joined, speaker: existing.speaker)
                 }
             } else {
-                current = Segment(start: token.start, end: token.end, text: trimmed)
+                current = Segment(start: token.start, end: token.end, text: trimmed, speaker: token.speaker)
             }
             if let lastScalar = trimmed.unicodeScalars.last, punctuation.contains(lastScalar) {
                 // Strip trailing comma/period for cleaner subtitle cards while keeping ! and ?

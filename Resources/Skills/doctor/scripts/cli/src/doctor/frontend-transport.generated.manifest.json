@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "generator": "apps/cli/scripts/build-doctor-transport.mjs",
+  "generatorSha256": "d71d9043c09a2350469bbcd229615624e64cb5f46ce1088a0b953dc760382dd6",
+  "sourceSha256": "4dc608ca7a3d8581ce738a334d835c014e7cd8d4c0edaa22276a8cb32d4b7b2a",
+  "files": [
+    {
+      "source": "packages/telemetry/src/telemetry/axiom-canonical-fields.chatcut-frontend.ts",
+      "sourceSha256": "ef01dd1b20f7317c8eb0bfd0ec6a6f93d2597d16f62957cca034b6e3144bbcb1",
+      "output": "apps/cli/src/doctor/axiom-canonical-fields.chatcut-frontend.generated.mjs",
+      "outputSha256": "fcd107e2f7e3247fdce4df330fb12188ebb03613c7f65be3dd57cd206a7abb8c"
+    },
+    {
+      "source": "packages/telemetry/src/telemetry/axiom-event.ts",
+      "sourceSha256": "8d1256265ec9a4ec8cc95a79e3ae7267b0910af4deebe4297044921b2efe09c2",
+      "output": "apps/cli/src/doctor/axiom-event.generated.mjs",
+      "outputSha256": "405eba1c64239b886bda6b47d52f4be0281d864ba183741855127251a4f93683"
+    },
+    {
+      "source": "packages/telemetry/src/telemetry/personal-data.ts",
+      "sourceSha256": "3c55af8186742f067887a4ce5c2f2981b4002b31edc08a1c93c82f101a6fdc98",
+      "output": "apps/cli/src/doctor/personal-data.generated.mjs",
+      "outputSha256": "6c506728c917815827cc89539d7c99c24def92027336b464cb1b6f22c5b564f8"
+    },
+    {
+      "source": "packages/telemetry/src/telemetry/frontend-transport.ts",
+      "sourceSha256": "cbc8163420eea27ba7790696bf5c637605bbcaaf846881eb42a5b02f429cd621",
+      "output": "apps/cli/src/doctor/frontend-transport.generated.mjs",
+      "outputSha256": "2fb65807614751f43da188f3ddc8c5db967898afdc4b8e7c71412a188617e821"
+    }
+  ],
+  "qualification": "Type-erased shared transport; no independent retry or ACK implementation"
+}

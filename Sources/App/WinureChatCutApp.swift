@@ -113,6 +113,7 @@ struct Editor: View {
     @AppStorage("editorShowsInspector") private var showInspector = false
     @AppStorage("linkedSelection") private var linkedSelection = true
     @AppStorage("autoSplitVideoAudio") private var autoSplitVideoAudio = true
+    @AppStorage("mainTrackMagnet") private var mainTrackMagnet = false
     @Binding var document: ProjectDocument
     var fileURL: URL? = nil
 
@@ -126,7 +127,10 @@ struct Editor: View {
     @State private var multicamReport: MediaAnalysis.MulticamSyncReport?
     @State private var multicamMuteNonRef = true
     @State private var selectedClips: Set<Clip.ID> = []
-    @State private var selectedCaptionID: Caption.ID?
+    @State private var selectedMedia: Set<Clip.ID> = []
+    @State private var pendingDeleteMedia: [Clip] = []
+    @State private var timelineZone: CutRange? = nil
+    @State private var selectedCaptions: Set<Caption.ID> = []
     @State private var showPreviewCaptions = true
     @State private var timeline: Timeline?
     @State private var readyPreview: PreviewInput?
@@ -139,14 +143,22 @@ struct Editor: View {
     @State private var showMotionGraphics = false
     @State private var showHTMLStudio = false
     @State private var showBYOKStudio = false
+    @State private var showASRSettings = false
+    @State private var showSnapshotAlert = false
+    @State private var newSnapshotName = ""
+    @State private var selectedTransitionClipID: Clip.ID? = nil
+    @AppStorage("studioThemeMode") private var themeMode = "dark"
+    @State private var showFullscreenPreview = false
     @StateObject private var screenRecorder = ScreenRecorderController()
     @State private var error: String?
     @State private var captionEditor = false
     @State private var exportSheet = false
+    @State private var exportCompletedURL: URL? = nil
     @State private var renamingSequence = false
     @State private var sequenceNameDraft = ""
     @StateObject private var codex = CodexChat()
     @StateObject private var antigravity = AntigravityChat()
+    @StateObject private var claude = ClaudeChat()
     @StateObject private var voiceover = VoiceoverRecorder()
     @State private var agentReferences: [AgentReferenceItem] = []
     @State private var liveSessionID = UUID().uuidString
@@ -163,10 +175,10 @@ struct Editor: View {
 
     private var selection: Clip.ID? {
         get { document.clips.first { selectedClips.contains($0.id) }?.id }
-        nonmutating set { selectedClips = newValue.map { [$0] } ?? []; selectedCaptionID = nil }
+        nonmutating set { selectedClips = newValue.map { [$0] } ?? []; selectedCaptions = [] }
     }
     private var selectedIndex: Int? { document.clips.firstIndex { $0.id == selection } }
-    private var selectedCaption: Caption? { document.captions?.first { $0.id == selectedCaptionID } }
+    private var selectedCaption: Caption? { document.captions?.first { selectedCaptions.contains($0.id) } }
     private var positionedSelection: Clip? { Timeline.positioned(document.clips).first { $0.id == selection } }
     private var primarySpeechClip: Clip? {
         if let positionedSelection { return positionedSelection }
@@ -194,8 +206,8 @@ struct Editor: View {
             clips: document.clips,
             trackStates: renderStates,
             canvas: document.effectiveCanvas,
-            captions: showPreviewCaptions ? (document.captions ?? []) : [],
-            captionStyle: document.effectiveCaptionStyle,
+            captions: [],
+            captionStyle: .standard,
             overlays: document.overlays ?? [],
             autoDuckBGM: document.autoDuckBGM == true
         )
@@ -207,6 +219,85 @@ struct Editor: View {
     }
 
     var body: some View {
+        editorWithPrimarySheets
+            .sheet(isPresented: $showMotionGraphics) { motionGraphicsSheetView }
+            .sheet(isPresented: $showHTMLStudio) { htmlStudioSheetView }
+            .sheet(isPresented: $showBYOKStudio) {
+                BYOKGenerationSheet { generatedURL, isImage, appendToTimeline in
+                    showBYOKStudio = false
+                    importGeneratedMedia(generatedURL, isImage: isImage, appendToTimeline: appendToTimeline)
+                }
+            }
+            .sheet(isPresented: $showASRSettings) {
+                ASRSettingsSheet()
+            }
+            .alert("保存工程版本快照", isPresented: $showSnapshotAlert) {
+                TextField("快照名称（如：精剪版 v2）", text: $newSnapshotName)
+                Button("保存") {
+                    let label = newSnapshotName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    change { doc in _ = doc.saveSnapshot(name: label) }
+                    notices = "已保存工程快照「\(label.isEmpty ? "快照" : label)」。"
+                    newSnapshotName = ""
+                }
+                Button("取消", role: .cancel) { newSnapshotName = "" }
+            } message: {
+                Text("将当前时间线片段、字幕、画布和标记保存为一个可随时回滚的快照版本。")
+            }
+            .sheet(isPresented: Binding(
+                get: { multicamReport != nil },
+                set: { if !$0 { multicamReport = nil } }
+            )) { multicamSheetView }
+            .alert("重命名当前时间线", isPresented: $renamingSequence) {
+                TextField("时间线名称", text: $sequenceNameDraft)
+                Button("保存") { change { $0.renameActiveSequence(to: sequenceNameDraft) } }
+                Button("取消", role: .cancel) {}
+            }
+            .alert("工程提示", isPresented: Binding(
+                get: { notices != nil }, set: { if !$0 { notices = nil } }
+            )) {
+                Button("好", role: .cancel) { notices = nil }
+            } message: {
+                Text(notices ?? "")
+            }
+            .alert("操作失败", isPresented: Binding(
+                get: { error != nil }, set: { if !$0 { error = nil } }
+            )) {
+                Button("好", role: .cancel) { error = nil }
+            } message: {
+                Text(error ?? "")
+            }
+            .alert(
+                pendingDeleteMedia.count > 1 ? "移除 \(pendingDeleteMedia.count) 项素材？" : "移除素材「\(pendingDeleteMedia.first?.name ?? "")」？",
+                isPresented: Binding(
+                    get: { !pendingDeleteMedia.isEmpty },
+                    set: { if !$0 { pendingDeleteMedia = [] } }
+                )
+            ) {
+                let refCount = timelineReferenceCount(for: pendingDeleteMedia)
+                if refCount > 0 {
+                    Button("同时移除时间线上的 \(refCount) 个片段并删除", role: .destructive) {
+                        confirmDeleteMedia(alsoRemoveFromTimeline: true)
+                    }
+                    Button("仅从素材库移除") {
+                        confirmDeleteMedia(alsoRemoveFromTimeline: false)
+                    }
+                } else {
+                    Button("移除", role: .destructive) {
+                        confirmDeleteMedia(alsoRemoveFromTimeline: false)
+                    }
+                }
+                Button("取消", role: .cancel) { pendingDeleteMedia = [] }
+            } message: {
+                let refCount = timelineReferenceCount(for: pendingDeleteMedia)
+                if refCount > 0 {
+                    Text("所选素材当前在时间线上被引用了 \(refCount) 次，你可以选择连同时间线片段一并移除，或仅从素材库中移除（本地原文件不会被删除）。")
+                } else {
+                    Text("将从当前工程的素材库中移除所选素材，本机原始文件不会被删除。")
+                }
+            }
+    }
+
+    private var editorWorkspace: some View {
         HSplitView {
             if showAgent { agentPanel }
             VSplitView {
@@ -223,226 +314,311 @@ struct Editor: View {
         }
         .frame(minHeight: 520)
         .background(StudioPalette.canvas)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(themeMode == "light" ? .light : .dark)
+        .sheet(isPresented: $showFullscreenPreview) {
+            fullscreenPreviewSheet
+        }
         .toolbar { controls }
         .disabled(busy)
-        .overlay(alignment: .bottomTrailing) {
-            if busy {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(busyMessage.isEmpty ? "正在处理媒体…" : busyMessage).font(.caption)
-                    if let exportTask {
-                        Button("取消导出") { exportTask.cancel() }
-                            .controlSize(.small)
-                    }
-                    if let linkImportTask {
-                        Button("取消下载") { linkImportTask.cancel() }
-                            .controlSize(.small)
-                    }
+        .overlay(alignment: .bottomTrailing) { busyOverlay }
+    }
+
+    @ViewBuilder
+    private var busyOverlay: some View {
+        if busy {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(busyMessage.isEmpty ? "正在处理媒体…" : busyMessage).font(.caption)
+                if let exportTask {
+                    Button("取消导出") { exportTask.cancel() }
+                        .controlSize(.small)
                 }
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(StudioPalette.elevated, in: Capsule())
-                .padding()
+                if let linkImportTask {
+                    Button("取消下载") { linkImportTask.cancel() }
+                        .controlSize(.small)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(StudioPalette.elevated, in: Capsule())
+            .padding()
+        }
+    }
+
+    private var editorWithLifecycle: some View {
+        editorWorkspace
+            .onAppear { registerLiveMCPSession() }
+            .onDisappear {
+                exportTask?.cancel()
+                linkImportTask?.cancel()
+                LiveMCPServer.shared.unregister(liveSessionID)
+                antigravity.shutdown()
+                claude.shutdown()
+                _ = voiceover.stop()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+                LiveMCPServer.shared.activate(liveSessionID)
+            }
+            .task(id: previewInput) { [input = previewInput] in await refreshPreview(input) }
+            .onChange(of: document.clips.map(\.id)) { _, ids in selectedClips.formIntersection(ids) }
+            .onChange(of: sources.map(\.id)) { _, ids in selectedMedia.formIntersection(ids) }
+            .onChange(of: selectedClips) { _, ids in
+                if !ids.isEmpty {
+                    selectedMedia = []
+                    if ids.count == 1 && selectedCaptions.isEmpty { showInspector = true }
+                }
+            }
+            .onChange(of: selectedMedia) { _, ids in
+                if !ids.isEmpty {
+                    selectedClips = []
+                    selectedCaptions = []
+                }
+            }
+            .onChange(of: document.captions?.map(\.id)) { _, ids in
+                if let ids { selectedCaptions.formIntersection(ids) }
+                else { selectedCaptions = [] }
+            }
+            .onChange(of: document.mediaBins?.map(\.id)) { _, ids in
+                if let activeBin, ids?.contains(activeBin) != true { self.activeBin = nil }
+            }
+            .onChange(of: showScopes) { _, enabled in
+                if enabled { refreshVideoScopes() } else { scopeTask?.cancel(); scopeData = nil }
+            }
+            .onChange(of: readyPreview) { _, _ in
+                if showScopes { refreshVideoScopes() }
+            }
+            .onChange(of: playheadTime) { _, _ in
+                if showScopes { refreshVideoScopes() }
+            }
+    }
+
+    private var editorWithPrimarySheets: some View {
+        editorWithLifecycle
+            .sheet(item: $sourcePreview) { source in
+                let targets = lanes.filter { ($0 > 0) == (source.track > 0) && trackStates[$0]?.locked != true }.sorted(by: >)
+                SourcePreview(source: source, tracks: targets, preferredTrack: selectedIndex.map { document.clips[$0].track },
+                              editPoint: sourceEditPoint,
+                              place: { placeSource($0, operation: $1, lane: $2, at: sourceEditPoint) },
+                              saveSubclip: saveSubclip)
+            }
+            .sheet(isPresented: $captionEditor) {
+                CaptionEditor(cues: document.captions ?? [], at: playheadTime) { cues in
+                    change { $0.captions = cues }
+                    captionEditor = false
+                }
+            }
+            .sheet(isPresented: $exportSheet) { exportSheetView }
+            .sheet(item: Binding(
+                get: { exportCompletedURL.map { ExportCompletionItem(url: $0) } },
+                set: { if $0 == nil { exportCompletedURL = nil } }
+            )) { item in
+                exportCompletedSheet(for: item.url)
+            }
+            .sheet(isPresented: $showLinkImport) {
+                LinkedMediaImportSheet { url, append in answerLinkedImport(url, append: append) }
+            }
+            .sheet(isPresented: $showDesignStyles) { designStylesSheetView }
+    }
+
+    private var exportSheetView: some View {
+        StudioExportSheet(
+            sequenceName: document.currentSequenceName,
+            canvas: document.effectiveCanvas,
+            clipCount: document.clips.count,
+            captionCount: document.captions?.count ?? 0,
+            overlayCount: document.overlays?.count ?? 0,
+            timelineDuration: timeline?.composition.duration ?? .zero,
+            selectedRange: timelineZone.map { $0.start..<$0.end } ?? positionedSelection.flatMap { clip in
+                guard let start = clip.position, clip.length > 0 else { return nil }
+                return start..<(start + clip.length)
+            },
+            canExportVideo: timeline?.picture.instructions.isEmpty == false && readyPreview == previewInput,
+            canExportAudio: timeline?.sound.inputParameters.isEmpty == false && readyPreview == previewInput,
+            exportVideo: { format, exportUHD, burnCaptions, range in
+                exportSheet = false
+                chooseExport(audioOnly: false, burnCaptions: burnCaptions, range: range,
+                             format: format, exportUHD: exportUHD)
+            },
+            exportAudio: { range in
+                exportSheet = false
+                chooseExport(audioOnly: true, burnCaptions: false, range: range)
+            },
+            exportMGAlpha: { range in
+                exportSheet = false
+                chooseExport(audioOnly: false, burnCaptions: true, range: range,
+                             format: .captionOverlay, exportUHD: false)
+            },
+            exportMGJSON: {
+                exportSheet = false
+                exportOverlaysJSON()
+            },
+            exportSRT: {
+                exportSheet = false
+                exportSRT()
+            },
+            exportASS: {
+                exportSheet = false
+                exportASS()
+            },
+            exportTXT: {
+                exportSheet = false
+                exportTXTCaptions()
+            },
+            exportFCPXML: {
+                exportSheet = false
+                exportFinalCut()
+            },
+            exportEDL: {
+                exportSheet = false
+                exportEDL()
+            },
+            exportJianying: {
+                exportSheet = false
+                exportJianyingDraft()
+            }
+        )
+    }
+
+    private struct ExportCompletionItem: Identifiable {
+        let url: URL
+        var id: String { url.path }
+    }
+
+    private func exportCompletedSheet(for url: URL) -> some View {
+        let sizeText: String = {
+            if let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey]) {
+                if vals.isDirectory == true { return "工程草稿文件夹" }
+                if let bytes = vals.fileSize {
+                    return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+                }
+            }
+            return ""
+        }()
+        return VStack(spacing: 16) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 42))
+                .foregroundStyle(.green)
+            VStack(spacing: 4) {
+                Text("导出完成").font(.title3.bold())
+                Text(url.lastPathComponent)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                if !sizeText.isEmpty {
+                    Text(sizeText).font(.caption).foregroundStyle(.secondary)
+                }
+                Text(url.deletingLastPathComponent().path)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            HStack(spacing: 10) {
+                Button("在访达中显示") {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+                .buttonStyle(.bordered)
+                Button("打开文件") {
+                    NSWorkspace.shared.open(url)
+                }
+                .buttonStyle(.bordered)
+                Button("完成") {
+                    exportCompletedURL = nil
+                }
+                .buttonStyle(.borderedProminent).tint(StudioPalette.accent)
             }
         }
-        .onAppear { registerLiveMCPSession() }
-        .onDisappear {
-            exportTask?.cancel()
-            linkImportTask?.cancel()
-            LiveMCPServer.shared.unregister(liveSessionID)
-            antigravity.shutdown()
-            _ = voiceover.stop()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-            LiveMCPServer.shared.activate(liveSessionID)
-        }
-        .task(id: previewInput) { [input = previewInput] in await refreshPreview(input) }
-        .onChange(of: document.clips.map(\.id)) { _, ids in selectedClips.formIntersection(ids) }
-        .onChange(of: selectedClips) { _, ids in
-            if !ids.isEmpty {
-                selectedCaptionID = nil
-                if ids.count == 1 { showInspector = true }
-            }
-        }
-        .onChange(of: document.captions?.map(\.id)) { _, ids in
-            if let selectedCaptionID, ids?.contains(selectedCaptionID) != true { self.selectedCaptionID = nil }
-        }
-        .onChange(of: document.mediaBins?.map(\.id)) { _, ids in
-            if let activeBin, ids?.contains(activeBin) != true { self.activeBin = nil }
-        }
-        .sheet(item: $sourcePreview) { source in
-            let targets = lanes.filter { ($0 > 0) == (source.track > 0) && trackStates[$0]?.locked != true }.sorted(by: >)
-            SourcePreview(source: source, tracks: targets, preferredTrack: selectedIndex.map { document.clips[$0].track },
-                          editPoint: sourceEditPoint,
-                          place: { placeSource($0, operation: $1, lane: $2, at: sourceEditPoint) },
-                          saveSubclip: saveSubclip)
-        }
-        .sheet(isPresented: $captionEditor) {
-            CaptionEditor(cues: document.captions ?? [], at: playheadTime) { cues in
-                change { $0.captions = cues }
-                captionEditor = false
-            }
-        }
-        .sheet(isPresented: $exportSheet) {
-            StudioExportSheet(
-                sequenceName: document.currentSequenceName,
-                canvas: document.effectiveCanvas,
-                clipCount: document.clips.count,
-                captionCount: document.captions?.count ?? 0,
-                timelineDuration: timeline?.composition.duration ?? .zero,
-                selectedRange: positionedSelection.flatMap { clip in
-                    guard let start = clip.position, clip.length > 0 else { return nil }
-                    return start..<(start + clip.length)
-                },
-                canExportVideo: timeline?.picture.instructions.isEmpty == false && readyPreview == previewInput,
-                canExportAudio: timeline?.sound.inputParameters.isEmpty == false && readyPreview == previewInput,
-                exportVideo: { format, exportUHD, burnCaptions, range in
-                    exportSheet = false
-                    chooseExport(audioOnly: false, burnCaptions: burnCaptions, range: range,
-                                 format: format, exportUHD: exportUHD)
-                },
-                exportAudio: { range in
-                    exportSheet = false
-                    chooseExport(audioOnly: true, burnCaptions: false, range: range)
-                },
-                exportSRT: {
-                    exportSheet = false
-                    exportSRT()
-                },
-                exportASS: {
-                    exportSheet = false
-                    exportASS()
-                },
-                exportFCPXML: {
-                    exportSheet = false
-                    exportFinalCut()
-                },
-                exportEDL: {
-                    exportSheet = false
-                    exportEDL()
-                }
-            )
-        }
-        .sheet(isPresented: $showLinkImport) {
-            LinkedMediaImportSheet { url, append in answerLinkedImport(url, append: append) }
-        }
-        .sheet(isPresented: $showDesignStyles) {
-            DesignStylesSheet(
-                activeStyle: document.designStyle,
-                currentCaptionStyle: document.effectiveCaptionStyle,
-                currentFilter: document.clips.first(where: { $0.track > 0 })?.colorFilter ?? .none,
-                applyStyle: { style in
-                    change { doc in
-                        doc.designStyle = style
-                        doc.captionStyle = style.captionStyle
-                        if style.defaultFilter != .none {
-                            for i in doc.clips.indices where doc.clips[i].track > 0 {
-                                doc.clips[i].colorFilter = style.defaultFilter
-                            }
-                        }
-                    }
-                    showDesignStyles = false
-                }
-            )
-        }
-        .sheet(isPresented: $showMotionGraphics) {
-            MotionGraphicsSheet(
-                overlays: document.overlays ?? [],
-                playhead: playheadTime,
-                defaultAccentHex: document.designStyle?.accentHex ?? "#F59E0B",
-                save: { updated in
-                    change { $0.overlays = updated.isEmpty ? nil : updated }
-                    showMotionGraphics = false
-                }
-            )
-        }
-        .sheet(isPresented: $showHTMLStudio) {
-            HTMLMotionSheet(
-                canvas: document.effectiveCanvas,
-                playhead: playheadTime
-            ) { bakedClip, targetLane, startPosition in
-                showHTMLStudio = false
-                var placed = bakedClip
-                placed.lane = targetLane
-                placed.position = max(0, startPosition)
+        .padding(24)
+        .frame(width: 400)
+        .background(StudioPalette.panel)
+    }
+
+    private var designStylesSheetView: some View {
+        DesignStylesSheet(
+            activeStyle: document.designStyle,
+            currentCaptionStyle: document.effectiveCaptionStyle,
+            currentFilter: document.clips.first(where: { $0.track > 0 })?.colorFilter ?? .none,
+            applyStyle: { style in
                 change { doc in
-                    var pool = doc.media ?? []
-                    pool.append(bakedClip)
-                    doc.media = pool
-                    doc.clips.append(placed)
-                    var lanesSet = doc.timelineLanes ?? []
-                    lanesSet.insert(targetLane)
-                    doc.timelineLanes = lanesSet
-                }
-                selection = placed.id
-                workspaceTab = "media"
-                notices = "HTML 动效「\(placed.name)」已烘焙为透明 ProRes 4444 片段并上轨至 V\(targetLane)。"
-            }
-        }
-        .sheet(isPresented: $showBYOKStudio) {
-            BYOKGenerationSheet { generatedURL, isImage, appendToTimeline in
-                showBYOKStudio = false
-                importGeneratedMedia(generatedURL, isImage: isImage, appendToTimeline: appendToTimeline)
-            }
-        }
-        .sheet(isPresented: Binding(
-            get: { multicamReport != nil },
-            set: { if !$0 { multicamReport = nil } }
-        )) {
-            if let report = multicamReport {
-                MulticamSyncSheet(
-                    report: report,
-                    muteNonReferenceVideoAudio: $multicamMuteNonRef,
-                    apply: {
-                        let applied = MediaAnalysis.applyMulticamSync(
-                            to: document.clips, report: report, muteNonReferenceVideoAudio: multicamMuteNonRef
-                        )
-                        change { doc in
-                            doc.clips = applied
-                            var lanesSet = doc.timelineLanes ?? []
-                            for a in report.alignments { lanesSet.insert(a.suggestedLane) }
-                            doc.timelineLanes = lanesSet
+                    doc.designStyle = style
+                    doc.captionStyle = style.captionStyle
+                    if style.defaultFilter != .none {
+                        for i in doc.clips.indices where doc.clips[i].track > 0 {
+                            doc.clips[i].colorFilter = style.defaultFilter
                         }
-                        multicamReport = nil
-                    },
-                    cancel: { multicamReport = nil }
-                )
+                    }
+                }
+                showDesignStyles = false
             }
+        )
+    }
+
+    private var motionGraphicsSheetView: some View {
+        MotionGraphicsSheet(
+            overlays: document.overlays ?? [],
+            playhead: playheadTime,
+            defaultAccentHex: document.designStyle?.accentHex ?? "#F59E0B",
+            save: { updated in
+                change { $0.overlays = updated.isEmpty ? nil : updated }
+                showMotionGraphics = false
+            }
+        )
+    }
+
+    private var htmlStudioSheetView: some View {
+        HTMLMotionSheet(
+            canvas: document.effectiveCanvas,
+            playhead: playheadTime
+        ) { bakedClip, targetLane, startPosition in
+            showHTMLStudio = false
+            var placed = bakedClip
+            placed.lane = targetLane
+            placed.position = max(0, startPosition)
+            change { doc in
+                var pool = doc.media ?? []
+                pool.append(bakedClip)
+                doc.media = pool
+                doc.clips.append(placed)
+                var lanesSet = doc.timelineLanes ?? []
+                lanesSet.insert(targetLane)
+                doc.timelineLanes = lanesSet
+            }
+            selection = placed.id
+            workspaceTab = "media"
+            notices = "HTML 动效「\(placed.name)」已烘焙为透明 ProRes 4444 片段并上轨至 V\(targetLane)。"
         }
-        .onChange(of: showScopes) { _, enabled in
-            if enabled { refreshVideoScopes() } else { scopeTask?.cancel(); scopeData = nil }
-        }
-        .onChange(of: readyPreview) { _, _ in
-            if showScopes { refreshVideoScopes() }
-        }
-        .onChange(of: playheadTime) { _, _ in
-            if showScopes { refreshVideoScopes() }
-        }
-        .alert("重命名当前时间线", isPresented: $renamingSequence) {
-            TextField("时间线名称", text: $sequenceNameDraft)
-            Button("保存") { change { $0.renameActiveSequence(to: sequenceNameDraft) } }
-            Button("取消", role: .cancel) {}
-        }
-        .alert("工程提示", isPresented: Binding(
-            get: { notices != nil }, set: { if !$0 { notices = nil } }
-        )) {
-            Button("好", role: .cancel) { notices = nil }
-        } message: {
-            Text(notices ?? "")
-        }
-        .alert("操作失败", isPresented: Binding(
-            get: { error != nil }, set: { if !$0 { error = nil } }
-        )) {
-            Button("好", role: .cancel) { error = nil }
-        } message: {
-            Text(error ?? "")
+    }
+
+    @ViewBuilder
+    private var multicamSheetView: some View {
+        if let report = multicamReport {
+            MulticamSyncSheet(
+                report: report,
+                muteNonReferenceVideoAudio: $multicamMuteNonRef,
+                apply: {
+                    let applied = MediaAnalysis.applyMulticamSync(
+                        to: document.clips, report: report, muteNonReferenceVideoAudio: multicamMuteNonRef
+                    )
+                    change { doc in
+                        doc.clips = applied
+                        var lanesSet = doc.timelineLanes ?? []
+                        for a in report.alignments { lanesSet.insert(a.suggestedLane) }
+                        doc.timelineLanes = lanesSet
+                    }
+                    multicamReport = nil
+                },
+                cancel: { multicamReport = nil }
+            )
         }
     }
 
     private var inspectorPane: some View {
-        EditorInspector(
+        let activeTrClip: Clip? = selectedTransitionClipID.flatMap { trID in
+            Timeline.positioned(document.clips).first(where: { $0.id == trID })
+        }
+        return EditorInspector(
             clip: positionedSelection,
+            transitionClip: activeTrClip,
             caption: selectedCaption,
+            allCaptions: document.captions ?? [],
             captionStyle: document.effectiveCaptionStyle,
             scopeData: scopeData,
             showScopes: showScopes,
@@ -451,14 +627,31 @@ struct Editor: View {
             lanes: lanes.sorted(by: >),
             locked: selectedTrackIsLocked,
             saveClip: commitTimelineEdit,
+            applyTransitionToTrack: { preset, dur in
+                guard let trClip = activeTrClip else { return }
+                let lane = trClip.track
+                change { proj in
+                    let laneIndices = proj.clips.indices.filter { proj.clips[$0].track == lane }
+                    for idx in laneIndices.dropFirst() {
+                        proj.clips[idx].transitionIn = preset == .none ? nil : preset
+                        proj.clips[idx].transitionDuration = preset == .none ? nil : dur
+                    }
+                }
+            },
+            clearTransitionSelection: { selectedTransitionClipID = nil },
             saveCaption: updateCaption,
+            saveAllCaptions: { cues in
+                change { $0.captions = cues.sorted { $0.start < $1.start } }
+            },
+            selectCaption: { id in selectCaption(id, extending: false) },
+            addCaption: addCaption,
             saveCaptionStyle: { style in
                 change { $0.captionStyle = style == .standard ? nil : style }
             },
             removeCaption: deleteCaption,
             close: { showInspector = false }
         )
-        .frame(minWidth: 220, idealWidth: 256, maxWidth: 310, maxHeight: .infinity)
+        .frame(minWidth: 250, idealWidth: 290, maxWidth: 360, maxHeight: .infinity)
     }
 
     private var timelinePane: some View {
@@ -466,13 +659,14 @@ struct Editor: View {
             clips: Timeline.positioned(document.clips),
             selection: selectedClips,
             captions: document.captions ?? [],
-            selectedCaption: selectedCaptionID,
+            selectedCaptions: selectedCaptions,
             captionsVisible: $showPreviewCaptions,
             fps: document.effectiveCanvas.fps,
             markers: document.markers ?? [],
             addMarker: addMarkerAtPlayhead,
             deleteMarker: { id in change { $0.markers?.removeAll { $0.id == id } } },
             rippleAllTracks: $rippleAllTracks,
+            mainTrackMagnet: $mainTrackMagnet,
             linkedSelection: $linkedSelection,
             autoSplitVideoAudio: $autoSplitVideoAudio,
             playbackRate: playbackRate,
@@ -487,6 +681,9 @@ struct Editor: View {
             deleteCaption: deleteCaption,
             addCaption: addCaption,
             select: selectClip,
+            setSelection: setClipSelection,
+            handlePriorityDelete: handleMediaDeleteKey,
+            zone: timelineZone,
             commit: commitTimelineEdit,
             currentTime: { playheadTime },
             isPlaying: { player.rate > 0 },
@@ -515,7 +712,9 @@ struct Editor: View {
             setTrackState: setTrackState,
             trackNames: document.trackNames ?? [:],
             setTrackName: setTrackName,
-            removeTrack: removeTrack
+            removeTrack: removeTrack,
+            selectedTransitionClipID: $selectedTransitionClipID,
+            updateClip: commitTimelineEdit
         )
     }
 
@@ -523,6 +722,7 @@ struct Editor: View {
         AgentPanel(
             codex: codex,
             antigravity: antigravity,
+            claude: claude,
             liveSessionID: liveSessionID,
             liveExternalProposal: $liveExternalProposal,
             liveExternalNote: $liveExternalNote,
@@ -532,6 +732,9 @@ struct Editor: View {
             prepareTranscript: { clip, language in recognize(clip, language: language, createCaptions: false) },
             persistChat: { messages in
                 if document.chatHistory != messages { document.chatHistory = messages }
+            },
+            persistSessions: { sessions in
+                if document.chatSessions != sessions { document.chatSessions = sessions }
             },
             persistTranscript: { transcript in
                 change { project in
@@ -547,18 +750,49 @@ struct Editor: View {
 
     private var libraryPane: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                workspaceTabButton("媒体", id: "media", icon: "photo.on.rectangle.angled")
-                workspaceTabButton("文稿", id: "transcript", icon: "text.word.spacing")
-                workspaceTabButton("调色", id: "effects", icon: "camera.filters")
+            HStack(spacing: 3) {
+                workspaceTabButton("媒体池", id: "media", icon: "photo.on.rectangle.angled")
+                workspaceTabButton("素材库", id: "effects", icon: "square.grid.2x2")
+                workspaceTabButton("文字稿", id: "transcript", icon: "text.word.spacing")
+                workspaceTabButton("剧本", id: "screenplay", icon: "doc.richtext")
                 workspaceTabButton("字幕", id: "captions", icon: "captions.bubble")
             }
-            .padding(.horizontal, 8).padding(.vertical, 7)
+            .padding(.horizontal, 6).padding(.vertical, 7)
             .background(StudioPalette.panel)
 
             Divider().overlay(StudioPalette.border)
 
             switch workspaceTab {
+            case "screenplay":
+                ScreenplayLibraryPane(
+                    docs: document.writingDocs ?? [],
+                    saveDoc: { doc in
+                        change { proj in
+                            var list = proj.writingDocs ?? []
+                            if let idx = list.firstIndex(where: { $0.id == doc.id }) {
+                                list[idx] = doc
+                            } else {
+                                list.append(doc)
+                            }
+                            proj.writingDocs = list
+                        }
+                    },
+                    deleteDoc: { id in
+                        change { proj in
+                            proj.writingDocs?.removeAll { $0.id == id }
+                            if proj.writingDocs?.isEmpty == true { proj.writingDocs = nil }
+                        }
+                    },
+                    mentionInAgent: { doc in
+                        showAgent = true
+                        let ref = AgentReferenceItem(id: doc.id, kind: .writingDoc, name: doc.title, excerpt: doc.content)
+                        if let idx = agentReferences.firstIndex(where: { $0.id == ref.id }) {
+                            agentReferences[idx] = ref
+                        } else {
+                            agentReferences.append(ref)
+                        }
+                    }
+                )
             case "transcript":
                 TranscriptScriptPane(
                     clip: primarySpeechClip,
@@ -573,7 +807,8 @@ struct Editor: View {
                     },
                     cutSelectedSentences: { clip, ranges in
                         applySentenceCuts(clip: clip, ranges: ranges)
-                    }
+                    },
+                    openASRSettings: { showASRSettings = true }
                 )
             case "effects":
                 StudioEffectsLibraryPane(
@@ -581,6 +816,76 @@ struct Editor: View {
                     captionStyle: document.effectiveCaptionStyle,
                     autoDuckBGM: document.autoDuckBGM == true,
                     applyFilter: applyColorPreset,
+                    applyTransition: { preset in
+                        change { proj in
+                            let targets: [Int]
+                            if !selectedClips.isEmpty {
+                                targets = proj.clips.indices.filter { selectedClips.contains(proj.clips[$0].id) && proj.clips[$0].track > 0 }
+                            } else {
+                                targets = proj.clips.indices.filter { proj.clips[$0].track > 0 }
+                            }
+                            for idx in targets {
+                                proj.clips[idx].transitionIn = preset == .none ? nil : preset
+                                if preset != .none, proj.clips[idx].transitionDuration == nil {
+                                    proj.clips[idx].transitionDuration = 0.4
+                                }
+                            }
+                        }
+                    },
+                    applyClipTransform: { transform in
+                        guard !selectedClips.isEmpty else { return }
+                        change { proj in
+                            for idx in proj.clips.indices where selectedClips.contains(proj.clips[idx].id) {
+                                transform(&proj.clips[idx])
+                            }
+                        }
+                    },
+                    importSoundToTimeline: { url in
+                        Task {
+                            do {
+                                var clip = try await Timeline.inspect(url)
+                                clip.audioOnly = true
+                                clip.lane = -1
+                                clip.position = max(0, playheadTime)
+                                change { proj in
+                                    var pool = proj.media ?? []
+                                    if !pool.contains(where: { $0.url == url }) { pool.append(clip) }
+                                    proj.media = pool
+                                    proj.clips.append(clip)
+                                    var laneSet = proj.timelineLanes ?? []
+                                    laneSet.insert(-1)
+                                    proj.timelineLanes = laneSet
+                                }
+                                selection = clip.id
+                                notices = "已将「\(clip.name)」添加到 A1 音频轨。"
+                            } catch {
+                                self.error = error.localizedDescription
+                            }
+                        }
+                    },
+                    addMotionGraphic: { kind in
+                        let start = max(0, playheadTime)
+                        let defaultPos: CaptionStyle.VerticalPosition = switch kind {
+                        case .titleCard, .keywordCard, .statMetric, .quoteCard: .middle
+                        case .calloutBadge, .calloutPointer, .chapterBanner: .top
+                        case .lowerThird, .progressBar, .socialFollow: .bottom
+                        }
+                        let overlay = MotionGraphicOverlay(
+                            kind: kind,
+                            start: start,
+                            end: start + 3.0,
+                            title: kind.defaultTitle,
+                            subtitle: kind.defaultSubtitle,
+                            accentHex: kind.defaultAccentHex,
+                            position: defaultPos
+                        )
+                        change { proj in
+                            var list = proj.overlays ?? []
+                            list.append(overlay)
+                            proj.overlays = list
+                        }
+                        notices = "已在播放头插入 3 秒「\(kind.label)」动效叠层。"
+                    },
                     applyVerticalBlurAll: { enabled in
                         change { proj in
                             for idx in proj.clips.indices where proj.clips[idx].track > 0 {
@@ -629,6 +934,7 @@ struct Editor: View {
             usage: Dictionary(grouping: document.clips, by: { $0.url.standardizedFileURL }).mapValues(\.count),
             project: dragProject,
             activeBin: $activeBin,
+            selection: $selectedMedia,
             importFiles: { chooseMedia(addToTimeline: false) },
             importDropped: { importMedia($0, addToTimeline: false) },
             preview: showSource,
@@ -643,6 +949,7 @@ struct Editor: View {
             rename: renameSource,
             relink: relinkSource,
             remove: removeSource,
+            requestRemove: requestDeleteMedia,
             saveBin: saveBin,
             removeBin: removeBin,
             moveToBin: moveSource
@@ -657,13 +964,23 @@ struct Editor: View {
                     Button("普通话（简体中文）") { transcribe("zh-CN") }
                     Button("英语") { transcribe("en-US") }
                     Button("日语") { transcribe("ja-JP") }
+                    Divider()
+                    Button("语音转写引擎与阿里百炼配置…", systemImage: "gearshape") { showASRSettings = true }
                 } label: {
                     Label("识别字幕", systemImage: "waveform.badge.mic")
                 }
                 .menuStyle(.borderedButton)
                 .tint(StudioPalette.accent)
                 .disabled(primarySpeechClip == nil || busy)
-                .help("使用内置 Whisper C++ 离线识别当前片段语音并生成时间轴字幕")
+                .help("识别当前片段语音并生成时间轴字幕（支持阿里百炼云端 ASR / macOS 系统听写）")
+
+                Button {
+                    showASRSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+                .buttonStyle(.bordered)
+                .help("配置语音转写引擎（阿里百炼 API Key / Workspace ID）")
 
                 Button("编辑") { captionEditor = true }
                 Button("导入 SRT") { importSRT() }
@@ -721,7 +1038,7 @@ struct Editor: View {
                     Image(systemName: "captions.bubble")
                         .font(.system(size: 30, weight: .light)).foregroundStyle(.secondary)
                     Text("一键离线识别语音字幕").font(.callout.weight(.semibold))
-                    Text("内置 Whisper C++ 引擎（Metal GPU 加速），无需开启系统听写、不受时长限制。")
+                    Text("支持阿里百炼云端 ASR（词级时间戳与说话人分离）及 macOS 系统听写。")
                         .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     HStack(spacing: 8) {
                         Button("一键识别字幕") { transcribe("auto") }
@@ -856,6 +1173,18 @@ struct Editor: View {
                 }
                 .buttonStyle(.plain)
                 .help("显示短视频平台标题与按钮防遮挡安全框")
+
+                Button {
+                    showFullscreenPreview = true
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7).padding(.vertical, 4)
+                        .background(StudioPalette.elevated, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(timeline == nil)
+                .help("大屏沉浸审片预览（Esc 退出）")
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background(StudioPalette.panel)
@@ -881,12 +1210,32 @@ struct Editor: View {
                     ZStack {
                         TimelinePlayerView(player: player, controlsStyle: .none)
                             .background(Color.black)
+                        if showPreviewCaptions, let cues = document.captions, !cues.isEmpty {
+                            LiveCaptionOverlay(
+                                captions: cues,
+                                style: document.effectiveCaptionStyle,
+                                currentTime: { playheadTime }
+                            )
+                        }
+                        if selectedClips.count == 1,
+                           let activeClip = positionedSelection,
+                           activeClip.track > 0,
+                           activeClip.audioOnly != true {
+                            CanvasTransformOverlay(
+                                clip: activeClip,
+                                locked: selectedTrackIsLocked,
+                                commit: commitTimelineEdit
+                            )
+                        }
                         if showSafeArea {
                             SafeAreaOverlay(isPortrait: canvas.isPortrait)
                         }
                     }
                     .aspectRatio(aspect, contentMode: .fit)
                     .overlay(Rectangle().strokeBorder(.white.opacity(0.12), lineWidth: 1))
+                    .overlay(alignment: .bottom) {
+                        previewFloatingQuickBar
+                    }
                     .padding(14)
                 } else {
                     ProgressView("正在合成画面…").controlSize(.small)
@@ -909,6 +1258,198 @@ struct Editor: View {
             }
         }
         .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var fullscreenPreviewSheet: some View {
+        let canvas = document.effectiveCanvas
+        let aspect = CGFloat(canvas.width) / CGFloat(max(1, canvas.height))
+        return VStack(spacing: 0) {
+            HStack {
+                Label("\(document.currentSequenceName) · 全屏审片预览", systemImage: "play.rectangle.fill")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Spacer()
+                Text("\(canvas.width)×\(canvas.height) · \(canvas.fps)fps")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.7))
+                Button("退出审片（Esc）") { showFullscreenPreview = false }
+                    .buttonStyle(.bordered)
+                    .keyboardShortcut(.escape, modifiers: [])
+            }
+            .padding(14)
+            .background(Color.black.opacity(0.92))
+
+            ZStack {
+                Color.black
+                if timeline != nil {
+                    ZStack {
+                        TimelinePlayerView(player: player, controlsStyle: .inline)
+                            .background(Color.black)
+                        if showPreviewCaptions, let cues = document.captions, !cues.isEmpty {
+                            LiveCaptionOverlay(
+                                captions: cues,
+                                style: document.effectiveCaptionStyle,
+                                currentTime: { playheadTime }
+                            )
+                        }
+                    }
+                    .aspectRatio(aspect, contentMode: .fit)
+                    .padding(16)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(minWidth: 960, minHeight: 620)
+        .background(Color.black)
+        .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private var previewFloatingQuickBar: some View {
+        if selectedCaption != nil {
+            let style = document.effectiveCaptionStyle
+            HStack(spacing: 8) {
+                Button {
+                    showAgent = true
+                } label: {
+                    Label("AI 编辑", systemImage: "sparkles")
+                        .font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+
+                Divider().frame(height: 12)
+
+                Button {
+                    showInspector = true
+                } label: {
+                    Label("批量编辑", systemImage: "pencil")
+                        .font(.caption2.weight(.medium))
+                }
+                .buttonStyle(.plain)
+
+                Divider().frame(height: 12)
+
+                HStack(spacing: 4) {
+                    ForEach([
+                        (CaptionStyle.TextColor.white, Color.white),
+                        (CaptionStyle.TextColor.yellow, Color.yellow),
+                        (CaptionStyle.TextColor.orange, Color.orange),
+                        (CaptionStyle.TextColor.cyan, Color.cyan)
+                    ], id: \.0) { item in
+                        Circle()
+                            .fill(item.1)
+                            .frame(width: 12, height: 12)
+                            .overlay(
+                                Circle().strokeBorder(style.effectiveTextColor == item.0 ? StudioPalette.accent : Color.black.opacity(0.35), lineWidth: style.effectiveTextColor == item.0 ? 2 : 0.8)
+                            )
+                            .onTapGesture {
+                                var next = style
+                                next.textColor = item.0
+                                change { $0.captionStyle = next == .standard ? nil : next }
+                            }
+                    }
+                }
+
+                Divider().frame(height: 12)
+
+                Button("A-") {
+                    var next = style
+                    next.fontScale = max(0.6, next.fontScale - 0.1)
+                    change { $0.captionStyle = next == .standard ? nil : next }
+                }
+                .buttonStyle(.plain).font(.caption2.weight(.semibold))
+
+                Button("A+") {
+                    var next = style
+                    next.fontScale = min(2.2, next.fontScale + 0.1)
+                    change { $0.captionStyle = next == .standard ? nil : next }
+                }
+                .buttonStyle(.plain).font(.caption2.weight(.semibold))
+
+                Button {
+                    var next = style
+                    let order: [CaptionStyle.VerticalPosition] = [.bottom, .middle, .top]
+                    let idx = order.firstIndex(of: next.position) ?? 0
+                    next.position = order[(idx + 1) % order.count]
+                    change { $0.captionStyle = next == .standard ? nil : next }
+                } label: {
+                    Image(systemName: "arrow.up.and.down.text.horizontal").font(.caption2)
+                }
+                .buttonStyle(.plain)
+                .help("切换字幕位置（底部 / 居中 / 顶部）")
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.8))
+            .shadow(color: .black.opacity(0.4), radius: 8, y: 3)
+            .padding(.bottom, 10)
+        } else if let sel = positionedSelection, selectedClips.count == 1, sel.track > 0 {
+            HStack(spacing: 10) {
+                Button {
+                    showAgent = true
+                } label: {
+                    Label("AI 编辑", systemImage: "sparkles")
+                        .font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+
+                Divider().frame(height: 12)
+
+                Button {
+                    insertFreezeFrame()
+                } label: {
+                    Label("定格帧", systemImage: "camera.metering.center.weighted")
+                        .font(.caption2.weight(.medium))
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+
+                Button {
+                    var edited = sel
+                    edited.flipHorizontal = !(edited.flipHorizontal == true)
+                    commitTimelineEdit(edited)
+                } label: {
+                    Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                        .font(.caption2)
+                }
+                .buttonStyle(.plain)
+                .disabled(selectedTrackIsLocked)
+                .help("水平翻转画面")
+
+                Button {
+                    var edited = sel
+                    edited.zoom = nil
+                    edited.zoomEnd = nil
+                    edited.offsetX = nil
+                    edited.offsetY = nil
+                    edited.rotation = nil
+                    commitTimelineEdit(edited)
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.caption2)
+                }
+                .buttonStyle(.plain)
+                .disabled(selectedTrackIsLocked)
+                .help("重置缩放/位移/旋转")
+
+                Divider().frame(height: 12)
+
+                Button {
+                    showInspector = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3").font(.caption2)
+                }
+                .buttonStyle(.plain)
+                .help("打开属性检查器")
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.8))
+            .shadow(color: .black.opacity(0.4), radius: 8, y: 3)
+            .padding(.bottom, 10)
+        }
     }
 
     @ToolbarContentBuilder
@@ -950,11 +1491,13 @@ struct Editor: View {
                 Button("普通话（简体中文）") { transcribe("zh-CN") }
                 Button("英语") { transcribe("en-US") }
                 Button("日语") { transcribe("ja-JP") }
+                Divider()
+                Button("语音转写引擎与阿里百炼配置…", systemImage: "gearshape") { showASRSettings = true }
             } label: {
                 Label("识别字幕", systemImage: "waveform.badge.mic")
             }
             .disabled(primarySpeechClip == nil || busy)
-            .help("使用内置 Whisper C++ 离线转写当前片段并生成字幕")
+            .help("使用阿里百炼云端 ASR 或系统听写转写当前片段并生成字幕")
 
             Menu("AI 辅助分析", systemImage: "wand.and.stars") {
                 Button("智能剪除选中片段静音停顿") { removeSilences() }
@@ -991,6 +1534,52 @@ struct Editor: View {
                     change { $0.clips = TimelineEditing.smoothAudio($0.clips) }
                 }.disabled(document.clips.isEmpty)
             }
+
+            Menu {
+                Button("快速保存：粗剪版") {
+                    change { _ = $0.saveSnapshot(name: "粗剪版") }
+                    notices = "已保存工程快照「粗剪版」。"
+                }
+                Button("快速保存：精剪版") {
+                    change { _ = $0.saveSnapshot(name: "精剪版") }
+                    notices = "已保存工程快照「精剪版」。"
+                }
+                Button("快速保存：交付版") {
+                    change { _ = $0.saveSnapshot(name: "交付版") }
+                    notices = "已保存工程快照「交付版」。"
+                }
+                Button("自定义名称保存快照…") {
+                    newSnapshotName = "版本 \((document.snapshots?.count ?? 0) + 1)"
+                    showSnapshotAlert = true
+                }
+                if let snaps = document.snapshots, !snaps.isEmpty {
+                    Divider()
+                    ForEach(snaps) { snap in
+                        Menu("\(snap.name)（\(snap.clips.count) 段 · \(snap.createdAt.formatted(date: .omitted, time: .shortened))）") {
+                            Button("恢复到此版本（可撤销）") {
+                                change { _ = $0.restoreSnapshot(id: snap.id) }
+                                notices = "已恢复工程快照「\(snap.name)」（可按 ⌘Z 撤销）。"
+                            }
+                            Button("删除此快照", role: .destructive) {
+                                change { $0.deleteSnapshot(id: snap.id) }
+                            }
+                        }
+                    }
+                } else {
+                    Divider()
+                    Text("暂无历史快照").foregroundStyle(.secondary)
+                }
+            } label: {
+                Label("快照", systemImage: "clock.arrow.circlepath")
+            }
+            .help("保存或回滚工程版本快照")
+
+            Button {
+                themeMode = themeMode == "light" ? "dark" : "light"
+            } label: {
+                Image(systemName: themeMode == "light" ? "moon.stars" : "sun.max")
+            }
+            .help(themeMode == "light" ? "切换至深色剪辑主题" : "切换至浅色明亮主题（ChatCut 风格）")
 
             Button("属性", systemImage: "slider.horizontal.3") { showInspector.toggle() }
                 .help("展开或收起右侧属性检视器")
@@ -1188,7 +1777,7 @@ struct Editor: View {
         }
         guard change({ $0.clips = next }) else { return false }
         selectedClips = linkedSelection ? Set(incoming.map(\.id)) : [incoming[0].id]
-        selectedCaptionID = nil
+        selectedCaptions = []
         return true
     }
 
@@ -1246,6 +1835,50 @@ struct Editor: View {
             project.media = remaining
             for index in (project.mediaBins ?? []).indices { project.mediaBins?[index].items.remove(id) }
         }
+        selectedMedia.remove(id)
+    }
+
+    private func timelineReferenceCount(for assets: [Clip]) -> Int {
+        let urls = Set(assets.map { $0.url.standardizedFileURL })
+        return document.clips.filter { urls.contains($0.url.standardizedFileURL) }.count
+    }
+
+    private func handleMediaDeleteKey() -> Bool {
+        guard workspaceTab == "media", !selectedMedia.isEmpty else { return false }
+        requestDeleteMedia(Array(selectedMedia))
+        return true
+    }
+
+    private func requestDeleteMedia(_ ids: [Clip.ID]) {
+        let idSet = Set(ids)
+        let targets = sources.filter { idSet.contains($0.id) }
+        guard !targets.isEmpty else { return }
+        let urls = Set(targets.map { $0.url.standardizedFileURL })
+        if let lockedClip = document.clips.first(where: { urls.contains($0.url.standardizedFileURL) && trackStates[$0.track]?.locked == true }) {
+            let trackLabel = lockedClip.track > 0 ? "V\(lockedClip.track)" : "A\(-lockedClip.track)"
+            error = "无法移除：所选素材正被已锁定轨道 \(trackLabel) 引用，请先解锁对应轨道。"
+            return
+        }
+        pendingDeleteMedia = targets
+    }
+
+    private func confirmDeleteMedia(alsoRemoveFromTimeline: Bool) {
+        let targets = pendingDeleteMedia
+        pendingDeleteMedia = []
+        guard !targets.isEmpty else { return }
+        let idSet = Set(targets.map(\.id))
+        let urls = Set(targets.map { $0.url.standardizedFileURL })
+        let remainingMedia = sources.filter { !idSet.contains($0.id) }
+        change { project in
+            project.media = remainingMedia
+            for index in (project.mediaBins ?? []).indices {
+                project.mediaBins?[index].items.subtract(idSet)
+            }
+            if alsoRemoveFromTimeline {
+                project.clips = Timeline.positioned(project.clips).filter { !urls.contains($0.url.standardizedFileURL) }
+            }
+        }
+        selectedMedia.subtract(idSet)
     }
 
     private func saveBin(_ bin: MediaBin) {
@@ -1352,7 +1985,7 @@ struct Editor: View {
     }
 
     private func selectClip(_ id: Clip.ID, extending: Bool) {
-        selectedCaptionID = nil
+        selectedCaptions = []
         let bypassLink = NSEvent.modifierFlags.contains(.option)
         let targetIDs: Set<Clip.ID>
         if linkedSelection, !bypassLink,
@@ -1370,12 +2003,39 @@ struct Editor: View {
         }
     }
 
-    private func selectCaption(_ id: Caption.ID) {
+    private func setClipSelection(_ ids: Set<Clip.ID>, _ captionIDs: Set<Caption.ID> = []) {
+        selectedCaptions = captionIDs
+        if !ids.isEmpty || !captionIDs.isEmpty {
+            selectedMedia = []
+        }
+        if ids.isEmpty {
+            selectedClips = []
+            return
+        }
+        let bypassLink = NSEvent.modifierFlags.contains(.option)
+        if linkedSelection, !bypassLink {
+            let groups = Set(document.clips.filter { ids.contains($0.id) }.compactMap(\.linkGroupID))
+            if !groups.isEmpty {
+                let expanded = Set(document.clips.filter { ids.contains($0.id) || ($0.linkGroupID.map { groups.contains($0) } == true) }.map(\.id))
+                selectedClips = expanded
+                return
+            }
+        }
+        selectedClips = ids
+    }
+
+    private func selectCaption(_ id: Caption.ID, extending: Bool = false) {
         guard let caption = document.captions?.first(where: { $0.id == id }) else { return }
         selectedClips = []
-        selectedCaptionID = id
-        showInspector = true
-        seek(caption.start)
+        selectedMedia = []
+        if extending {
+            if selectedCaptions.contains(id) { selectedCaptions.remove(id) }
+            else { selectedCaptions.insert(id) }
+        } else {
+            selectedCaptions = [id]
+            showInspector = true
+            seek(caption.start)
+        }
     }
 
     private func addCaption() {
@@ -1391,7 +2051,7 @@ struct Editor: View {
         guard caption.isValid, let index = document.captions?.firstIndex(where: { $0.id == caption.id }),
               document.captions?[index] != caption else { return }
         selectedClips = []
-        selectedCaptionID = caption.id
+        selectedCaptions = [caption.id]
         change { project in
             project.captions?[index] = caption
             project.captions?.sort { $0.start < $1.start }
@@ -1401,7 +2061,7 @@ struct Editor: View {
     private func deleteCaption(_ id: Caption.ID) {
         guard document.captions?.contains(where: { $0.id == id }) == true else { return }
         change { $0.captions?.removeAll { $0.id == id } }
-        if selectedCaptionID == id { selectedCaptionID = nil }
+        selectedCaptions.remove(id)
     }
 
     private func deleteSelection() {
@@ -1425,19 +2085,29 @@ struct Editor: View {
             }
             clipboard.clearContents()
             if clipboard.setData(data, forType: type), case .cut = command { deleteSelection() }
-        case .paste, .duplicate:
+        case .paste, .pasteInsert, .duplicate:
             let copied: [Clip]
             let target: Double
+            let isInsert: Bool
             if case .paste = command {
                 guard let data = clipboard.data(forType: type), data.count <= 5_000_000,
                       let items = try? JSONDecoder().decode([Clip].self, from: data),
                       items.allSatisfy({ $0.isValid && $0.position != nil }) else { return }
                 copied = items
                 target = playheadTime
+                isInsert = false
+            } else if case .pasteInsert = command {
+                guard let data = clipboard.data(forType: type), data.count <= 5_000_000,
+                      let items = try? JSONDecoder().decode([Clip].self, from: data),
+                      items.allSatisfy({ $0.isValid && $0.position != nil }) else { return }
+                copied = items
+                target = playheadTime
+                isInsert = true
             } else {
                 copied = selected
                 let targetLanes = Set(copied.map(\.track))
                 target = placed.filter { targetLanes.contains($0.track) }.map { ($0.position ?? 0) + $0.length }.max() ?? 0
+                isInsert = false
             }
             guard let start = copied.compactMap(\.position).min() else { return }
             let incoming = copied.map { original -> Clip in
@@ -1446,26 +2116,200 @@ struct Editor: View {
                 clip.position = target + ((original.position ?? 0) - start)
                 return clip
             }
-            let mode: TimelinePlacement = if case .paste = command { .overwrite } else { .append }
+            let mode: TimelinePlacement
+            if case .duplicate = command { mode = .append }
+            else { mode = isInsert ? .insert : .overwrite }
             guard let next = TimelineEditing.place(incoming, on: placed, operation: mode) else {
                 error = "片段超出了时间线可用的范围。"
                 return
             }
             if change({ $0.clips = next }) { selectedClips = Set(incoming.map(\.id)) }
+        case .pasteEffects:
+            guard !selected.isEmpty,
+                  let data = clipboard.data(forType: type), data.count <= 5_000_000,
+                  let items = try? JSONDecoder().decode([Clip].self, from: data),
+                  let source = items.first else { return }
+            let next = placed.map { clip -> Clip in
+                guard selectedClips.contains(clip.id), trackStates[clip.track]?.locked != true else { return clip }
+                return clip.applyingAttributes(from: source)
+            }
+            if next != placed { change { $0.clips = next } }
         case .delete:
-            if let selectedCaptionID { deleteCaption(selectedCaptionID) }
-            else { deleteSelection() }
+            if !selectedCaptions.isEmpty || !selectedClips.isEmpty {
+                let clipIDs = selectedClips
+                let captionIDs = selectedCaptions
+                var keptClips = Timeline.positioned(document.clips).filter { !clipIDs.contains($0.id) }
+                if mainTrackMagnet && !clipIDs.isEmpty {
+                    keptClips = TimelineEditing.compactTrack(1, in: keptClips, lockedTracks: lockedLanes)
+                }
+                if change({ project in
+                    if !clipIDs.isEmpty { project.clips = keptClips }
+                    if !captionIDs.isEmpty { project.captions?.removeAll { captionIDs.contains($0.id) } }
+                }) {
+                    selectedClips = []
+                    selectedCaptions = []
+                }
+            } else if let zone = timelineZone {
+                let next = TimelineEditing.cutZone(zone, from: placed, ripple: mainTrackMagnet, lockedTracks: lockedLanes)
+                if change({ $0.clips = next }) { timelineZone = nil }
+            }
+        case .deleteGap(let gap):
+            let next = TimelineEditing.closeGap(gap, in: placed, allTracks: rippleAllTracks, lockedTracks: lockedLanes)
+            if next != placed {
+                let gapRange = CutRange(start: gap.start, end: gap.end)
+                change { proj in
+                    proj.clips = next
+                    if rippleAllTracks, let cues = proj.captions {
+                        proj.captions = TimelineEditing.rippleCaptions(cues, cutting: [gapRange])
+                    }
+                }
+            }
+        case .removeTransition(let clipID):
+            change { proj in
+                if let idx = proj.clips.firstIndex(where: { $0.id == clipID }) {
+                    proj.clips[idx].transitionIn = nil
+                    proj.clips[idx].transitionDuration = nil
+                }
+            }
+            if selectedTransitionClipID == clipID { selectedTransitionClipID = nil }
         case .rippleDelete:
-            rippleDelete()
+            if !selectedClips.isEmpty {
+                rippleDelete()
+            } else if let zone = timelineZone {
+                let next = TimelineEditing.cutZone(zone, from: placed, ripple: true, lockedTracks: lockedLanes)
+                let nextCaptions = TimelineEditing.rippleCaptions(document.captions ?? [], cutting: [zone])
+                if change({
+                    $0.clips = next
+                    if $0.captions != nil { $0.captions = nextCaptions }
+                }) {
+                    timelineZone = nil
+                    seek(zone.start)
+                }
+            }
         case .rippleTrimStart:
             rippleTrimAtPlayhead(trimHead: true)
         case .rippleTrimEnd:
             rippleTrimAtPlayhead(trimHead: false)
+        case .toggleEnabled:
+            guard !selected.isEmpty else { return }
+            let unlockedSelected = selected.filter { trackStates[$0.track]?.locked != true }
+            guard !unlockedSelected.isEmpty else {
+                error = EditError.lockedTrack.localizedDescription
+                return
+            }
+            let shouldEnable = unlockedSelected.allSatisfy(\.isDisabled)
+            let targetIDs = Set(unlockedSelected.map(\.id))
+            let next = placed.map { clip -> Clip in
+                guard targetIDs.contains(clip.id) else { return clip }
+                var copy = clip
+                copy.disabled = shouldEnable ? nil : true
+                return copy
+            }
+            change { $0.clips = next }
+        case .splitAll:
+            guard let result = TimelineEditing.splitAll(
+                placed,
+                at: playheadTime,
+                fps: document.effectiveCanvas.fps,
+                lockedTracks: lockedLanes
+            ) else { return }
+            if change({ $0.clips = result.clips }) {
+                selectedClips = Set(result.rightIDs)
+            }
+        case .toggleLink:
+            guard !selected.isEmpty else { return }
+            let hasLink = selected.contains { $0.linkGroupID != nil }
+            if hasLink {
+                let groups = Set(selected.compactMap(\.linkGroupID))
+                let next = placed.map { clip -> Clip in
+                    guard selectedClips.contains(clip.id) || (clip.linkGroupID.map { groups.contains($0) } == true) else { return clip }
+                    var copy = clip
+                    copy.linkGroupID = nil
+                    return copy
+                }
+                change { $0.clips = next }
+            } else if selected.count >= 2 {
+                let newGroup = UUID()
+                let next = placed.map { clip -> Clip in
+                    guard selectedClips.contains(clip.id) else { return clip }
+                    var copy = clip
+                    copy.linkGroupID = newGroup
+                    return copy
+                }
+                change { $0.clips = next }
+            }
+        case .toggleInspector:
+            showInspector.toggle()
+        case .moveTrack(let direction):
+            guard !selected.isEmpty else { return }
+            var addedLanes = Set<Int>()
+            let next = placed.map { clip -> Clip in
+                guard selectedClips.contains(clip.id), trackStates[clip.track]?.locked != true else { return clip }
+                let candidate = clip.track > 0 ? clip.track + direction : clip.track - direction
+                guard (clip.track > 0) == (candidate > 0), (-32...32).contains(candidate),
+                      trackStates[candidate]?.locked != true else { return clip }
+                var moved = clip
+                moved.lane = candidate
+                addedLanes.insert(candidate)
+                return moved
+            }
+            if next != placed {
+                change { project in
+                    project.clips = next
+                    if !addedLanes.isEmpty {
+                        project.timelineLanes = (project.timelineLanes ?? []).union(addedLanes)
+                    }
+                }
+            }
+        case .selectAfter(let trackOnly):
+            let activeTrack = trackOnly ? selected.first?.track : nil
+            let t = playheadTime - 0.001
+            let ids = Set(placed.filter { clip in
+                if let activeTrack, clip.track != activeTrack { return false }
+                return (clip.position ?? 0) + clip.length > t
+            }.map(\.id))
+            setClipSelection(ids)
+        case .selectBefore(let trackOnly):
+            let activeTrack = trackOnly ? selected.first?.track : nil
+            let t = playheadTime + 0.001
+            let ids = Set(placed.filter { clip in
+                if let activeTrack, clip.track != activeTrack { return false }
+                return (clip.position ?? 0) < t
+            }.map(\.id))
+            setClipSelection(ids)
+        case .setZoneIn:
+            let t = max(0, playheadTime)
+            let end = max(t + frameDur, timelineZone?.end ?? (timeline?.composition.duration.seconds ?? (t + 5)))
+            timelineZone = CutRange(start: t, end: end)
+        case .setZoneOut:
+            let t = max(frameDur, playheadTime)
+            let start = min(t - frameDur, timelineZone?.start ?? 0)
+            timelineZone = CutRange(start: max(0, start), end: t)
+        case .clearZone:
+            timelineZone = nil
+        case .setZoneFromSelection:
+            guard let minStart = selected.compactMap(\.position).min(),
+                  let maxEnd = selected.map({ ($0.position ?? 0) + $0.length }).max(),
+                  maxEnd > minStart else { return }
+            timelineZone = CutRange(start: minStart, end: maxEnd)
+        case .jumpMarker(let forward):
+            let sorted = (document.markers ?? []).sorted { $0.time < $1.time }
+            let target = forward
+                ? sorted.first { $0.time > playheadTime + 0.01 }
+                : sorted.last { $0.time < playheadTime - 0.01 }
+            if let target { seek(target.time) }
+        case .deleteMarkerAtPlayhead:
+            if let hit = (document.markers ?? []).min(by: { abs($0.time - playheadTime) < abs($1.time - playheadTime) }),
+               abs(hit.time - playheadTime) <= 0.25 {
+                change { $0.markers?.removeAll { $0.id == hit.id } }
+            }
         case .selectAll:
-            selectedCaptionID = nil
+            selectedCaptions = Set((document.captions ?? []).map(\.id))
+            selectedMedia = []
             selectedClips = Set(document.clips.map(\.id))
         case .deselect:
             selection = nil
+            selectedMedia = []
         case .properties:
             showInspector = true
         case .step(let count):
@@ -1708,7 +2552,91 @@ struct Editor: View {
                     liveExternalNote = "\(summary)\n\(result)"
                 }
                 return result
-            }
+            },
+            liveCallbacks: ExpandedMCPTools.LiveCallbacks(
+                playbackState: {
+                    let dur = timeline?.composition.duration.seconds ?? 0
+                    return [
+                        "isPlaying": player.rate > 0,
+                        "currentTime": (playheadTime * 1000).rounded() / 1000,
+                        "rate": playbackRate,
+                        "duration": dur.isFinite ? (dur * 1000).rounded() / 1000 : 0
+                    ]
+                },
+                controlPlayback: { action, time, rate in
+                    switch action {
+                    case "play":
+                        if player.currentItem != nil {
+                            if let timeline, playheadTime >= timeline.composition.duration.seconds - 1.0 / 60 { seek(0) }
+                            player.playImmediately(atRate: Float(playbackRate))
+                        }
+                    case "pause":
+                        player.pause()
+                    case "toggle":
+                        if player.rate > 0 {
+                            player.pause()
+                        } else if player.currentItem != nil {
+                            if let timeline, playheadTime >= timeline.composition.duration.seconds - 1.0 / 60 { seek(0) }
+                            player.playImmediately(atRate: Float(playbackRate))
+                        }
+                    case "seek":
+                        if let time { seek(max(0, time)) }
+                    case "set_rate":
+                        if let rate, (0.25...4.0).contains(rate) {
+                            playbackRate = rate
+                            if player.rate > 0 { player.rate = Float(rate) }
+                        }
+                    default:
+                        break
+                    }
+                    let dur = timeline?.composition.duration.seconds ?? 0
+                    return [
+                        "action": action,
+                        "isPlaying": player.rate > 0,
+                        "currentTime": (playheadTime * 1000).rounded() / 1000,
+                        "rate": playbackRate,
+                        "duration": dur.isFinite ? (dur * 1000).rounded() / 1000 : 0
+                    ]
+                },
+                undoRedo: { action, steps in
+                    var performed = 0
+                    for _ in 0..<steps {
+                        if action == "undo", undoManager?.canUndo == true {
+                            undoManager?.undo()
+                            performed += 1
+                        } else if action == "redo", undoManager?.canRedo == true {
+                            undoManager?.redo()
+                            performed += 1
+                        } else {
+                            break
+                        }
+                    }
+                    return [
+                        "action": action,
+                        "performedSteps": performed,
+                        "canUndo": undoManager?.canUndo == true,
+                        "canRedo": undoManager?.canRedo == true
+                    ]
+                },
+                recordScreen: { action in
+                    switch action {
+                    case "start":
+                        if !screenRecorder.isRecording {
+                            try await screenRecorder.start()
+                        }
+                        return ["isRecording": screenRecorder.isRecording, "elapsed": screenRecorder.elapsed]
+                    case "stop":
+                        if screenRecorder.isRecording, let url = try await screenRecorder.stop() {
+                            let clip = try await Timeline.inspect(url)
+                            _ = addSources([clip], toTimeline: true)
+                            return ["isRecording": false, "savedPath": url.path, "clipID": clip.id.uuidString]
+                        }
+                        return ["isRecording": false]
+                    default:
+                        return ["isRecording": screenRecorder.isRecording, "elapsed": screenRecorder.elapsed]
+                    }
+                }
+            )
         ))
     }
 
@@ -1847,7 +2775,7 @@ struct Editor: View {
         }
         if change({ $0.clips = result.clips }) {
             selectedClips = Set(result.rightIDs)
-            selectedCaptionID = nil
+            selectedCaptions = []
         }
     }
 
@@ -1975,7 +2903,7 @@ struct Editor: View {
                 try await timeline.export(to: url, captions: exportCues, overlays: exportOverlays,
                                           audioOnly: audioOnly, range: range,
                                           format: format, exportUHD: exportUHD)
-                NSWorkspace.shared.activateFileViewerSelecting([url])
+                exportCompletedURL = url
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
@@ -2041,6 +2969,149 @@ struct Editor: View {
                 }
                 workspaceTab = createCaptions ? "captions" : "transcript"
             } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func exportTXTCaptions() {
+        guard let cues = document.captions, !cues.isEmpty else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.plainText]
+        panel.nameFieldStringValue = "\(document.currentSequenceName)-字幕文稿.txt"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let text = cues.sorted { $0.start < $1.start }.map(\.text).joined(separator: "\n")
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            exportCompletedURL = url
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func exportOverlaysJSON() {
+        let list = document.overlays ?? []
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "\(document.currentSequenceName)-MG动画.json"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(list)
+            try data.write(to: url, options: .atomic)
+            exportCompletedURL = url
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func exportJianyingDraft() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "导出剪映草稿到此处"
+        panel.message = "选择保存剪映专业版草稿文件夹的位置（推荐 ~/Movies/JianyingPro Drafts）"
+        guard panel.runModal() == .OK, let parent = panel.url else { return }
+        let draftName = "\(document.currentSequenceName)-\(Int(Date().timeIntervalSince1970))"
+        let draftDir = parent.appendingPathComponent(draftName, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: draftDir, withIntermediateDirectories: true)
+            let placed = Timeline.positioned(document.clips)
+            let canvas = document.effectiveCanvas
+            let totalMicros = Int64(max(1.0, placed.map { ($0.position ?? 0) + $0.length }.max() ?? 1.0) * 1_000_000)
+
+            var videos: [[String: Any]] = []
+            var audios: [[String: Any]] = []
+            var texts: [[String: Any]] = []
+            var videoSegments: [[String: Any]] = []
+            var audioSegments: [[String: Any]] = []
+            var textSegments: [[String: Any]] = []
+
+            for clip in placed {
+                let matID = clip.id.uuidString
+                let startUs = Int64((clip.position ?? 0) * 1_000_000)
+                let durUs = Int64(clip.length * 1_000_000)
+                let srcStartUs = Int64(clip.start * 1_000_000)
+                let srcDurUs = Int64((clip.end - clip.start) * 1_000_000)
+                let seg: [String: Any] = [
+                    "id": UUID().uuidString,
+                    "material_id": matID,
+                    "source_timerange": ["start": srcStartUs, "duration": srcDurUs],
+                    "target_timerange": ["start": startUs, "duration": durUs],
+                    "speed": clip.effectiveSpeed,
+                    "volume": clip.volume ?? 1.0
+                ]
+                if clip.track > 0 && clip.audioOnly != true {
+                    videos.append([
+                        "id": matID,
+                        "path": clip.url.path,
+                        "material_name": clip.name,
+                        "type": "video",
+                        "duration": Int64(clip.duration * 1_000_000),
+                        "width": canvas.width,
+                        "height": canvas.height
+                    ])
+                    videoSegments.append(seg)
+                } else {
+                    audios.append([
+                        "id": matID,
+                        "path": clip.url.path,
+                        "name": clip.name,
+                        "type": "extract_music",
+                        "duration": Int64(clip.duration * 1_000_000)
+                    ])
+                    audioSegments.append(seg)
+                }
+            }
+
+            for cue in (document.captions ?? []).sorted(by: { $0.start < $1.start }) {
+                let matID = cue.id.uuidString
+                texts.append([
+                    "id": matID,
+                    "type": "subtitle",
+                    "content": cue.text
+                ])
+                textSegments.append([
+                    "id": UUID().uuidString,
+                    "material_id": matID,
+                    "target_timerange": [
+                        "start": Int64(cue.start * 1_000_000),
+                        "duration": Int64(max(0.1, cue.end - cue.start) * 1_000_000)
+                    ]
+                ])
+            }
+
+            var tracks: [[String: Any]] = []
+            if !videoSegments.isEmpty {
+                tracks.append(["id": UUID().uuidString, "type": "video", "segments": videoSegments])
+            }
+            if !audioSegments.isEmpty {
+                tracks.append(["id": UUID().uuidString, "type": "audio", "segments": audioSegments])
+            }
+            if !textSegments.isEmpty {
+                tracks.append(["id": UUID().uuidString, "type": "text", "segments": textSegments])
+            }
+
+            let draftContent: [String: Any] = [
+                "id": UUID().uuidString,
+                "version": 360000,
+                "fps": Double(canvas.fps),
+                "duration": totalMicros,
+                "canvas_config": ["width": canvas.width, "height": canvas.height, "ratio": "original"],
+                "materials": ["videos": videos, "audios": audios, "texts": texts],
+                "tracks": tracks
+            ]
+            let draftMeta: [String: Any] = [
+                "draft_id": UUID().uuidString,
+                "draft_name": draftName,
+                "tm_draft_create": Int64(Date().timeIntervalSince1970 * 1_000_000),
+                "tm_draft_modified": Int64(Date().timeIntervalSince1970 * 1_000_000),
+                "tm_duration": totalMicros
+            ]
+
+            let contentData = try JSONSerialization.data(withJSONObject: draftContent, options: [.prettyPrinted, .sortedKeys])
+            let metaData = try JSONSerialization.data(withJSONObject: draftMeta, options: [.prettyPrinted, .sortedKeys])
+            try contentData.write(to: draftDir.appendingPathComponent("draft_content.json"), options: .atomic)
+            try metaData.write(to: draftDir.appendingPathComponent("draft_meta_info.json"), options: .atomic)
+            exportCompletedURL = draftDir
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 
@@ -2599,31 +3670,61 @@ private struct LinkedMediaImportSheet: View {
 }
 
 private struct StudioExportSheet: View {
+    private enum ExportTab: String, CaseIterable {
+        case video = "视频"
+        case audio = "音频"
+        case mg = "MG动画"
+        case subtitles = "字幕"
+        case project = "项目"
+        case jianying = "剪映"
+    }
+
     @Environment(\.dismiss) private var dismiss
     let sequenceName: String
     let canvas: CanvasSettings
     let clipCount: Int
     let captionCount: Int
+    let overlayCount: Int
     let timelineDuration: CMTime
     let selectedRange: Range<Double>?
     let canExportVideo: Bool
     let canExportAudio: Bool
     var exportVideo: (VideoDeliveryFormat, Bool, Bool, Range<Double>?) -> Void
     var exportAudio: (Range<Double>?) -> Void
+    var exportMGAlpha: (Range<Double>?) -> Void
+    var exportMGJSON: () -> Void
     var exportSRT: () -> Void
     var exportASS: () -> Void
+    var exportTXT: () -> Void
     var exportFCPXML: () -> Void
     var exportEDL: () -> Void
+    var exportJianying: () -> Void
 
+    @State private var tab: ExportTab = .video
+    @State private var resolutionChoice = "1080p"
+    @State private var fpsChoice = "match"
+    @State private var bitrateChoice = "recommended"
+    @State private var dynamicRange = "SDR"
+    @State private var audioChannels = "自动"
+    @State private var audioSampleRate = "48 kHz"
+    @State private var subtitleFormat = "srt"
+    @State private var projectFormat = "fcpxml"
+    @State private var mgExportMode = "alpha"
     @State private var burnCaptions = true
     @State private var exportSection = false
     @State private var rangeStart = ""
     @State private var rangeEnd = ""
-    @State private var format = VideoDeliveryFormat.mp4
-    @State private var exportUHD = false
 
     private var duration: Double { timelineDuration.seconds }
-    private var videoCanvas: CanvasSettings { exportUHD ? canvas.uhdExportCanvas : canvas }
+
+    private var resolvedFormat: VideoDeliveryFormat {
+        switch bitrateChoice {
+        case "hevc": return .hevc
+        case "prores4444": return .proRes4444
+        case "gif": return .gif
+        default: return .mp4
+        }
+    }
 
     private var section: Range<Double>? {
         guard exportSection, let start = Double(rangeStart.isEmpty ? "0" : rangeStart),
@@ -2634,152 +3735,355 @@ private struct StudioExportSheet: View {
         return start..<end
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Image(systemName: "square.and.arrow.up.circle.fill")
-                    .font(.title2).foregroundStyle(StudioPalette.accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("导出成片与交付文件").font(.title3.bold())
-                    Text("\(sequenceName) · \(canvas.width)×\(canvas.height) · \(canvas.fps)fps · 共 \(String(format: "%.1f", duration)) 秒")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Divider().overlay(StudioPalette.border)
-
-            if canExportVideo {
-                HStack {
-                    Picker("格式", selection: $format) {
-                        ForEach(VideoDeliveryFormat.allCases.filter { $0 != .captionOverlay || captionCount > 0 }) {
-                            Text($0.label).tag($0)
-                        }
-                    }
-                    Picker("分辨率", selection: $exportUHD) {
-                        Text("工程分辨率").tag(false)
-                        Text("4K").tag(true)
-                    }
-                }
-            }
-
-            if duration > 0 && duration.isFinite {
-                Toggle("仅导出指定的音视频区间", isOn: $exportSection)
-                    .font(.callout)
-                if exportSection {
-                    HStack {
-                        TextField("起点（秒）", text: $rangeStart)
-                            .accessibilityLabel("起点（秒）")
-                        TextField("终点（秒）", text: $rangeEnd)
-                            .accessibilityLabel("终点（秒）")
-                        if let selectedRange, selectedRange.upperBound <= duration {
-                            Button("使用选中片段") {
-                                rangeStart = String(selectedRange.lowerBound)
-                                rangeEnd = String(selectedRange.upperBound)
-                            }
-                        }
-                    }
-                    Text(section == nil ? "区间需在当前时间线内，并至少包含一帧。" : "留空时使用时间线的起点或终点，导出时对齐帧边界。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-
-            if captionCount > 0 && format != .captionOverlay {
-                Toggle("将 \(captionCount) 条花字字幕烧录进视频", isOn: $burnCaptions)
-                    .font(.callout)
-            }
-
-            VStack(spacing: 9) {
-                exportRow(
-                    title: format.label,
-                    subtitle: format == .gif
-                        ? "12 fps 社交动图（最多 30 秒，含字幕与动效）"
-                        : "\(videoCanvas.width)×\(videoCanvas.height) · \(videoCanvas.fps) fps"
-                            + (format.supportsAlpha ? " · 空白画面区域保留透明" : " · AAC 音频"),
-                    icon: "film.fill",
-                    primary: true,
-                    enabled: canExportVideo && (!exportSection || section != nil) && (format != .captionOverlay || captionCount > 0)
-                ) { exportVideo(format, exportUHD, burnCaptions, section) }
-
-                exportRow(
-                    title: "M4A 纯享混音音频",
-                    subtitle: "适用于播客发布或提取伴奏与配音轨",
-                    icon: "waveform",
-                    primary: false,
-                    enabled: canExportAudio && (!exportSection || section != nil)
-                ) { exportAudio(section) }
-
-                exportRow(
-                    title: "SRT 独立外挂字幕",
-                    subtitle: "导出 \(captionCount) 条标准时间轴字幕文件",
-                    icon: "captions.bubble",
-                    primary: false,
-                    enabled: captionCount > 0,
-                    action: exportSRT
-                )
-
-                exportRow(
-                    title: "ASS 带样式外挂字幕",
-                    subtitle: "保留花字颜色、字号与对齐位置（SubStation Alpha v4+）",
-                    icon: "textformat.abc",
-                    primary: false,
-                    enabled: captionCount > 0,
-                    action: exportASS
-                )
-
-                exportRow(
-                    title: "Final Cut Pro 工程（FCPXML 1.10）",
-                    subtitle: "无损移交多轨道剪切点、画幅帧率与标记点继续精修",
-                    icon: "timeline.selection",
-                    primary: false,
-                    enabled: clipCount > 0,
-                    action: exportFCPXML
-                )
-
-                exportRow(
-                    title: "EDL 剪辑决策表（CMX 3600）",
-                    subtitle: "标准行业剪辑表，支持达芬奇 / Premiere / Avid 导入",
-                    icon: "list.bullet.rectangle",
-                    primary: false,
-                    enabled: clipCount > 0,
-                    action: exportEDL
-                )
-            }
-
-            HStack {
-                Spacer()
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
+    private var canRunPrimaryAction: Bool {
+        switch tab {
+        case .video: return canExportVideo && (!exportSection || section != nil)
+        case .audio: return canExportAudio && (!exportSection || section != nil)
+        case .mg: return mgExportMode == "json" ? overlayCount > 0 : (canExportVideo && (captionCount > 0 || overlayCount > 0))
+        case .subtitles: return captionCount > 0
+        case .project, .jianying: return clipCount > 0
         }
-        .padding(22)
-        .frame(width: 500)
-        .background(StudioPalette.panel)
-        .preferredColorScheme(.dark)
     }
 
-    private func exportRow(title: String, subtitle: String, icon: String,
-                           primary: Bool, enabled: Bool, action: @escaping () -> Void) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(primary ? StudioPalette.accent : .secondary)
-                .frame(width: 28)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.callout.weight(.semibold))
-                Text(subtitle).font(.caption2).foregroundStyle(.secondary)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            // Header: 导出设置 + ×
+            HStack {
+                Text("导出设置").font(.title3.bold())
+                Spacer()
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
             }
-            Spacer()
-            if primary {
-                Button("导出视频", action: action)
-                    .buttonStyle(.borderedProminent).tint(StudioPalette.accent)
-                    .disabled(!enabled)
-            } else {
-                Button("导出", action: action)
-                    .buttonStyle(.bordered)
-                    .disabled(!enabled)
+
+            // 6-tab bar matching ChatCut Export Modal
+            HStack(spacing: 3) {
+                ForEach(ExportTab.allCases, id: \.self) { t in
+                    let active = tab == t
+                    Button(t.rawValue) { tab = t }
+                        .buttonStyle(.plain)
+                        .font(.callout.weight(active ? .semibold : .regular))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(active ? StudioPalette.panel : .clear, in: RoundedRectangle(cornerRadius: 7))
+                        .shadow(color: active ? .black.opacity(0.08) : .clear, radius: 2, y: 1)
+                        .foregroundStyle(active ? .primary : .secondary)
+                }
+            }
+            .padding(3)
+            .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 9))
+
+            // Active Tab Content
+            Group {
+                switch tab {
+                case .video: videoTabBody
+                case .audio: audioTabBody
+                case .mg: mgTabBody
+                case .subtitles: subtitlesTabBody
+                case .project: projectTabBody
+                case .jianying: jianyingTabBody
+                }
+            }
+            .frame(minHeight: 220, alignment: .top)
+
+            // Full-width orange primary export button
+            Button {
+                performExport()
+            } label: {
+                Text(tab == .jianying ? "导出剪映草稿" : "导出")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(canRunPrimaryAction ? StudioPalette.accent : Color.gray.opacity(0.4), in: RoundedRectangle(cornerRadius: 9))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canRunPrimaryAction)
+        }
+        .padding(22)
+        .frame(width: 540)
+        .background(StudioPalette.panel)
+    }
+
+    private var videoTabBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            formRow("分辨率") {
+                HStack(spacing: 3) {
+                    ForEach(["480p", "720p", "1080p", "4K"], id: \.self) { res in
+                        let active = resolutionChoice == res
+                        Button {
+                            resolutionChoice = res
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(res).font(.callout.weight(active ? .semibold : .regular))
+                                if res == "4K" {
+                                    Text("UHD")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                        .background(StudioPalette.accent, in: RoundedRectangle(cornerRadius: 4))
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(active ? StudioPalette.panel : .clear, in: RoundedRectangle(cornerRadius: 7))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 9))
+            }
+
+            formRow("帧率") {
+                Picker("帧率", selection: $fpsChoice) {
+                    Text("匹配时间线（\(canvas.fps) fps）").tag("match")
+                    Text("24 fps（电影感）").tag("24")
+                    Text("30 fps（标准）").tag("30")
+                    Text("60 fps（高帧率）").tag("60")
+                }
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+            }
+
+            formRow("视频码率") {
+                Picker("视频码率", selection: $bitrateChoice) {
+                    Text("推荐（H.264 MP4）").tag("recommended")
+                    Text("高画质（HEVC H.265）").tag("hevc")
+                    Text("无损透明（ProRes 4444）").tag("prores4444")
+                    Text("社交动图（GIF）").tag("gif")
+                }
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+            }
+
+            formRow("动态范围") {
+                HStack(spacing: 3) {
+                    ForEach(["SDR", "HDR"], id: \.self) { dr in
+                        let active = dynamicRange == dr
+                        Button(dr) { dynamicRange = dr }
+                            .buttonStyle(.plain)
+                            .font(.callout.weight(active ? .semibold : .regular))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(active ? StudioPalette.panel : .clear, in: RoundedRectangle(cornerRadius: 7))
+                    }
+                }
+                .padding(3)
+                .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 9))
+            }
+
+            formRow("音频声道") {
+                Picker("音频声道", selection: $audioChannels) {
+                    Text("自动").tag("自动")
+                    Text("立体声（Stereo）").tag("立体声")
+                    Text("单声道（Mono）").tag("单声道")
+                }
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+            }
+
+            HStack(spacing: 16) {
+                if captionCount > 0 {
+                    Toggle("烧录 \(captionCount) 条花字字幕", isOn: $burnCaptions)
+                        .font(.caption)
+                        .tint(StudioPalette.accent)
+                }
+                if duration > 0 && duration.isFinite {
+                    Toggle("仅导出入出点区间", isOn: $exportSection)
+                        .font(.caption)
+                        .tint(StudioPalette.accent)
+                }
+                Spacer()
+            }
+            if exportSection {
+                rangeSectionControls
             }
         }
-        .padding(11)
-        .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(StudioPalette.border))
+    }
+
+    private var audioTabBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            formRow("音频格式") {
+                Text("M4A（AAC 高品质混音）")
+                    .font(.callout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 8))
+            }
+            formRow("采样率") {
+                Picker("采样率", selection: $audioSampleRate) {
+                    Text("48 kHz（视频标准）").tag("48 kHz")
+                    Text("44.1 kHz（音乐标准）").tag("44.1 kHz")
+                }
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+            }
+            formRow("音频声道") {
+                Picker("音频声道", selection: $audioChannels) {
+                    Text("自动").tag("自动")
+                    Text("立体声（Stereo）").tag("立体声")
+                    Text("单声道（Mono）").tag("单声道")
+                }
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+            }
+            if duration > 0 && duration.isFinite {
+                Toggle("仅导出入出点区间", isOn: $exportSection)
+                    .font(.caption)
+                    .tint(StudioPalette.accent)
+                if exportSection { rangeSectionControls }
+            }
+        }
+    }
+
+    private var mgTabBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            formRow("导出方式") {
+                HStack(spacing: 3) {
+                    ForEach([("alpha", "透明视频 (ProRes 4444)"), ("json", "MG 工程数据 (JSON)")], id: \.0) { val, label in
+                        let active = mgExportMode == val
+                        Button(label) { mgExportMode = val }
+                            .buttonStyle(.plain)
+                            .font(.caption.weight(active ? .semibold : .regular))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(active ? StudioPalette.panel : .clear, in: RoundedRectangle(cornerRadius: 7))
+                    }
+                }
+                .padding(3)
+                .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 9))
+            }
+            Text("当前时间线包含 \(overlayCount) 个 MG 动效叠层、\(captionCount) 条字幕。透明视频模式会导出带 Alpha 通道的 ProRes 4444 独立叠层，方便拖入任意非编软件二次合成。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(10)
+                .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private var subtitlesTabBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            formRow("字幕格式") {
+                HStack(spacing: 3) {
+                    ForEach([("srt", "SRT 标准字幕"), ("ass", "ASS 样式字幕"), ("txt", "TXT 纯文稿")], id: \.0) { val, label in
+                        let active = subtitleFormat == val
+                        Button(label) { subtitleFormat = val }
+                            .buttonStyle(.plain)
+                            .font(.caption.weight(active ? .semibold : .regular))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(active ? StudioPalette.panel : .clear, in: RoundedRectangle(cornerRadius: 7))
+                    }
+                }
+                .padding(3)
+                .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 9))
+            }
+            Text(captionCount > 0
+                 ? "共检测到 \(captionCount) 条时间轴字幕。ASS 格式会完整保留字体、颜色与位置样式，SRT 适用于各平台通用外挂字幕。"
+                 : "当前时间线暂无字幕，请先点击「识别字幕」或手动添加字幕。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(10)
+                .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private var projectTabBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            formRow("工程格式") {
+                HStack(spacing: 3) {
+                    ForEach([("fcpxml", "Final Cut Pro (.fcpxml)"), ("edl", "达芬奇 / Premiere (.edl)")], id: \.0) { val, label in
+                        let active = projectFormat == val
+                        Button(label) { projectFormat = val }
+                            .buttonStyle(.plain)
+                            .font(.caption.weight(active ? .semibold : .regular))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(active ? StudioPalette.panel : .clear, in: RoundedRectangle(cornerRadius: 7))
+                    }
+                }
+                .padding(3)
+                .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 9))
+            }
+            Text("当前时间线共 \(clipCount) 个片段（\(canvas.width)×\(canvas.height) · \(canvas.fps)fps），将无损导出轨道剪切点、入出点与标记。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(10)
+                .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private var jianyingTabBody: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "scissors.badge.ellipsis")
+                    .font(.title2).foregroundStyle(StudioPalette.accent)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("导出为剪映专业版草稿工程").font(.callout.weight(.semibold))
+                    Text("自动生成标准 draft_content.json 与 draft_meta_info.json")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 9))
+
+            Text("包含内容：\(clipCount) 个音视频片段（含入出点与倍速）、\(captionCount) 条文字字幕、\(canvas.width)×\(canvas.height) @ \(canvas.fps)fps 画布设置。导出到 ~/Movies/JianyingPro Drafts 后重启剪映即可直接打开继续剪辑。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var rangeSectionControls: some View {
+        HStack(spacing: 8) {
+            TextField("起点(s)", text: $rangeStart).textFieldStyle(.roundedBorder).frame(width: 90)
+            Text("→").foregroundStyle(.secondary)
+            TextField("终点(s)", text: $rangeEnd).textFieldStyle(.roundedBorder).frame(width: 90)
+            if let selectedRange, selectedRange.upperBound <= duration {
+                Button("使用选中区间") {
+                    rangeStart = String(format: "%.2f", selectedRange.lowerBound)
+                    rangeEnd = String(format: "%.2f", selectedRange.upperBound)
+                }
+                .buttonStyle(.bordered).controlSize(.mini)
+            }
+            Spacer()
+        }
+    }
+
+    private func formRow<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text(title)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(width: 82, alignment: .leading)
+            content()
+        }
+    }
+
+    private func performExport() {
+        switch tab {
+        case .video:
+            exportVideo(resolvedFormat, resolutionChoice == "4K", burnCaptions, section)
+        case .audio:
+            exportAudio(section)
+        case .mg:
+            if mgExportMode == "json" { exportMGJSON() } else { exportMGAlpha(section) }
+        case .subtitles:
+            switch subtitleFormat {
+            case "ass": exportASS()
+            case "txt": exportTXT()
+            default: exportSRT()
+            }
+        case .project:
+            if projectFormat == "edl" { exportEDL() } else { exportFCPXML() }
+        case .jianying:
+            exportJianying()
+        }
     }
 }
 

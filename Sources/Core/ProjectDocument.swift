@@ -2,6 +2,85 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct ProjectWritingDoc: Codable, Identifiable, Hashable {
+    enum Kind: String, Codable, CaseIterable, Identifiable {
+        case screenplay
+        case storyboard
+        case note
+
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .screenplay: "剧本"
+            case .storyboard: "分镜脚本"
+            case .note: "拉片 / 笔记"
+            }
+        }
+        var icon: String {
+            switch self {
+            case .screenplay: "doc.richtext"
+            case .storyboard: "rectangle.split.3x3"
+            case .note: "note.text"
+            }
+        }
+        var defaultTemplate: String {
+            switch self {
+            case .screenplay:
+                """
+                # 剧本标题
+
+                **类型**：剧情 / 口播 / 短剧
+                **核心主题**：一句话概括故事核心或传播目标
+
+                ---
+
+                ## 人物设定
+                - **主角**：性格与目标
+
+                ## 场次 1 · 内景 · 日
+                【画面】开场 3 秒强钩子镜头描述
+                **旁白 / 对白**：
+                > 在这里撰写第一句抓住观众注意力的台词。
+                """
+            case .storyboard:
+                """
+                # 分镜脚本
+
+                | 镜号 | 时长 | 景别/运镜 | 画面描述 | 台词 / 旁白 | 音效 / 配乐 |
+                | --- | --- | --- | --- | --- | --- |
+                | 01 | 3s | 特写推进 | 开场吸睛画面 | 抛出核心悬念 | 重低音转场 |
+                | 02 | 5s | 中景固定 | 主角口播切入 | 展开主题背景 | 轻节奏铺底 |
+                """
+            case .note:
+                """
+                # 视频拉片分析与剪辑方案
+
+                ## 1. 结构与节奏诊断
+                - 开头 3 秒钩子：
+                - 中段信息密度与留白：
+                - 结尾引导：
+
+                ## 2. 画面与音画建议
+                - 调色基调：
+                - 字幕花字与动态：
+                - 人声与配乐层次：
+                """
+            }
+        }
+    }
+
+    var id = UUID()
+    var title: String
+    var kind: Kind = .screenplay
+    var content: String
+    var updatedAt: Date = Date()
+
+    var isValid: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && title.count <= 120
+            && content.utf8.count <= 300_000
+    }
+}
+
 struct MediaBin: Codable, Identifiable, Hashable {
     var id = UUID()
     var name: String
@@ -17,6 +96,44 @@ struct SavedChatMessage: Codable, Identifiable, Hashable {
     var isValid: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.utf8.count <= 100_000
             && (provider?.count ?? 0) <= 64
+    }
+}
+
+struct SavedChatSession: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var title: String
+    var updatedAt: Date = Date()
+    var messages: [SavedChatMessage]
+
+    var isValid: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && title.count <= 80
+            && messages.count <= 400 && messages.allSatisfy(\.isValid)
+    }
+}
+
+struct ProjectSnapshot: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var createdAt: Date = Date()
+    var clips: [Clip]
+    var captions: [Caption]?
+    var timelineLanes: Set<Int>?
+    var trackStates: [Int: TimelineTrackState]?
+    var trackNames: [Int: String]?
+    var canvas: CanvasSettings?
+    var markers: [TimelineMarker]?
+    var captionStyle: CaptionStyle?
+    var overlays: [MotionGraphicOverlay]?
+    var autoDuckBGM: Bool?
+
+    var isValid: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.count <= 64
+            && clips.allSatisfy(\.isValid) && Set(clips.map(\.id)).count == clips.count
+            && (captions ?? []).allSatisfy(\.isValid)
+            && (overlays ?? []).allSatisfy(\.isValid)
+            && (canvas?.isValid ?? true)
+            && (captionStyle?.isValid ?? true)
+            && (markers ?? []).allSatisfy(\.isValid)
     }
 }
 
@@ -78,6 +195,8 @@ struct ProjectDocument: FileDocument, Equatable {
         var activeSequenceID: UUID?
         var activeSequenceName: String?
         var otherSequences: [TimelineSequence]?
+        var writingDocs: [ProjectWritingDoc]?
+        var snapshots: [ProjectSnapshot]?
     }
 
     private struct MediaCatalog: Codable {
@@ -87,6 +206,7 @@ struct ProjectDocument: FileDocument, Equatable {
 
     private struct ChatLog: Codable {
         var messages: [SavedChatMessage]
+        var sessions: [SavedChatSession]?
     }
 
     private static let manifest = Manifest(format: "winurechatcut-project", version: 1)
@@ -109,7 +229,10 @@ struct ProjectDocument: FileDocument, Equatable {
     var activeSequenceID: UUID?
     var activeSequenceName: String?
     var otherSequences: [TimelineSequence]?
+    var writingDocs: [ProjectWritingDoc]?
+    var snapshots: [ProjectSnapshot]?
     var chatHistory: [SavedChatMessage]?
+    var chatSessions: [SavedChatSession]?
 
     var effectiveCanvas: CanvasSettings { canvas ?? .landscape1080p }
     var effectiveCaptionStyle: CaptionStyle { captionStyle ?? .standard }
@@ -253,6 +376,52 @@ struct ProjectDocument: FileDocument, Equatable {
         restoreActiveSequence(from: next)
     }
 
+    @discardableResult
+    mutating func saveSnapshot(name: String) -> ProjectSnapshot {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = trimmed.isEmpty ? "快照 \((snapshots?.count ?? 0) + 1)" : String(trimmed.prefix(48))
+        let snap = ProjectSnapshot(
+            name: label,
+            createdAt: Date(),
+            clips: clips,
+            captions: captions,
+            timelineLanes: timelineLanes,
+            trackStates: trackStates,
+            trackNames: trackNames,
+            canvas: canvas,
+            markers: markers,
+            captionStyle: captionStyle,
+            overlays: overlays,
+            autoDuckBGM: autoDuckBGM
+        )
+        var list = snapshots ?? []
+        list.insert(snap, at: 0)
+        if list.count > 30 { list = Array(list.prefix(30)) }
+        snapshots = list
+        return snap
+    }
+
+    @discardableResult
+    mutating func restoreSnapshot(id: UUID) -> Bool {
+        guard let snap = snapshots?.first(where: { $0.id == id }) else { return false }
+        clips = snap.clips
+        captions = snap.captions
+        timelineLanes = snap.timelineLanes
+        trackStates = snap.trackStates
+        trackNames = snap.trackNames
+        canvas = snap.canvas
+        markers = snap.markers
+        captionStyle = snap.captionStyle
+        overlays = snap.overlays
+        autoDuckBGM = snap.autoDuckBGM
+        return true
+    }
+
+    mutating func deleteSnapshot(id: UUID) {
+        snapshots?.removeAll { $0.id == id }
+        if snapshots?.isEmpty == true { snapshots = nil }
+    }
+
     private func snapshotActiveSequence() -> TimelineSequence {
         TimelineSequence(
             id: currentSequenceID,
@@ -298,7 +467,12 @@ struct ProjectDocument: FileDocument, Equatable {
               (project.markers ?? []).allSatisfy(\.isValid),
               Set((project.markers ?? []).map(\.id)).count == (project.markers ?? []).count,
               (project.otherSequences ?? []).allSatisfy(\.isValid),
+              (project.writingDocs ?? []).count <= 120,
+              (project.writingDocs ?? []).allSatisfy(\.isValid),
+              (project.snapshots ?? []).count <= 30,
+              (project.snapshots ?? []).allSatisfy(\.isValid),
               (project.chatHistory ?? []).count <= 400, (project.chatHistory ?? []).allSatisfy(\.isValid),
+              (project.chatSessions ?? []).count <= 40, (project.chatSessions ?? []).allSatisfy(\.isValid),
               (project.trackNames ?? [:]).values.allSatisfy({ !$0.isEmpty && $0.count <= 48 }),
               Set((project.mediaBins ?? []).map(\.id)).count == (project.mediaBins ?? []).count,
               (project.timelineLanes ?? []).union((project.trackStates ?? [:]).keys).union((project.trackNames ?? [:]).keys)
@@ -380,10 +554,13 @@ struct ProjectDocument: FileDocument, Equatable {
         document.activeSequenceID = content.activeSequenceID
         document.activeSequenceName = content.activeSequenceName
         document.otherSequences = content.otherSequences
+        document.writingDocs = content.writingDocs
+        document.snapshots = content.snapshots
         document.media = catalog.items
         document.mediaBins = catalog.bins
         if let chats, let decodedChats = try? decoder.decode(ChatLog.self, from: chats) {
             document.chatHistory = decodedChats.messages
+            document.chatSessions = decodedChats.sessions
         }
         return try validate(document)
     }
@@ -415,14 +592,19 @@ struct ProjectDocument: FileDocument, Equatable {
             autoDuckBGM: autoDuckBGM == true ? true : nil,
             activeSequenceID: (otherSequences?.isEmpty == false || activeSequenceName != nil) ? currentSequenceID : nil,
             activeSequenceName: activeSequenceName,
-            otherSequences: (otherSequences?.isEmpty == false) ? otherSequences : nil
+            otherSequences: (otherSequences?.isEmpty == false) ? otherSequences : nil,
+            writingDocs: (writingDocs?.isEmpty == false) ? writingDocs : nil,
+            snapshots: (snapshots?.isEmpty == false) ? snapshots : nil
         ))
         mediaEntries["catalog.json"] = try component(MediaCatalog(items: media, bins: mediaBins))
         root["Timeline"] = FileWrapper(directoryWithFileWrappers: timeline)
         root["Media"] = FileWrapper(directoryWithFileWrappers: mediaEntries)
-        if let chatHistory, !chatHistory.isEmpty {
+        if (chatHistory?.isEmpty == false) || (chatSessions?.isEmpty == false) {
             var chats = children(root["Chats"])
-            chats["conversation.json"] = try component(ChatLog(messages: Array(chatHistory.suffix(400))))
+            chats["conversation.json"] = try component(ChatLog(
+                messages: Array((chatHistory ?? []).suffix(400)),
+                sessions: (chatSessions?.isEmpty == false) ? Array((chatSessions ?? []).suffix(40)) : nil
+            ))
             root["Chats"] = FileWrapper(directoryWithFileWrappers: chats)
         } else {
             root.removeValue(forKey: "Chats")

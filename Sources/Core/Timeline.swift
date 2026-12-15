@@ -79,8 +79,12 @@ struct AudioEffectSettings: Codable, Hashable {
     var compressorAmount: Double = 0
     var reverbWet: Double = 0
     var delayWet: Double? = nil
+    var highPassHz: Double? = nil
+    var pan: Double? = nil
 
     var effectiveDelayWet: Double { delayWet ?? 0 }
+    var effectiveHighPassHz: Double { highPassHz ?? 0 }
+    var effectivePan: Double { pan ?? 0 }
 
     var isActive: Bool {
         voiceIsolation
@@ -90,6 +94,8 @@ struct AudioEffectSettings: Codable, Hashable {
             || compressorAmount > 0.01
             || reverbWet > 0.01
             || effectiveDelayWet > 0.01
+            || effectiveHighPassHz >= 20
+            || abs(effectivePan) > 0.01
     }
 
     var isValid: Bool {
@@ -100,6 +106,86 @@ struct AudioEffectSettings: Codable, Hashable {
             && compressorAmount.isFinite && (0.0...1.0).contains(compressorAmount)
             && reverbWet.isFinite && (0.0...1.0).contains(reverbWet)
             && effectiveDelayWet.isFinite && (0.0...1.0).contains(effectiveDelayWet)
+            && effectiveHighPassHz.isFinite && (0.0...500.0).contains(effectiveHighPassHz)
+            && effectivePan.isFinite && (-1.0...1.0).contains(effectivePan)
+    }
+
+    enum Preset: String, CaseIterable, Identifiable {
+        case dialogueClarity = "dialogue_clarity"
+        case dialogueLevel = "dialogue_level"
+        case podcastWarm = "podcast_warm"
+        case bassBoost = "bass_boost"
+        case highPass80 = "high_pass_80"
+        case lowPassMuffled = "low_pass_muffled"
+        case hallReverb = "hall_reverb"
+        case smallRoom = "small_room"
+        case telephone = "telephone"
+        case vintagePhone = "vintage_phone"
+        case megaphone = "megaphone"
+        case warmVinyl = "warm_vinyl"
+        case lofi = "lofi"
+        case subtleEcho = "subtle_echo"
+        case delayEcho = "delay_echo"
+        case underwater = "underwater"
+
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .dialogueClarity: "对白清晰"
+            case .dialogueLevel: "对白响度均衡"
+            case .podcastWarm: "广播人声"
+            case .bassBoost: "低音增强"
+            case .highPass80: "高通去底噪"
+            case .lowPassMuffled: "低通闷声"
+            case .hallReverb: "大厅混响"
+            case .smallRoom: "小房间混响"
+            case .telephone: "电话音"
+            case .vintagePhone: "复古电话"
+            case .megaphone: "扩音器"
+            case .warmVinyl: "黑胶暖声"
+            case .lofi: "复古 Lo-Fi"
+            case .subtleEcho: "轻柔回声"
+            case .delayEcho: "空间延迟"
+            case .underwater: "水下闷音"
+            }
+        }
+
+        var settings: AudioEffectSettings {
+            switch self {
+            case .dialogueClarity:
+                AudioEffectSettings(voiceIsolation: true, voiceIsolationStrength: 0.75, eqLowDB: -2, eqMidDB: 3.5, eqHighDB: 2.5, compressorAmount: 0.45, reverbWet: 0, delayWet: nil, highPassHz: 80, pan: nil)
+            case .dialogueLevel:
+                AudioEffectSettings(voiceIsolation: true, voiceIsolationStrength: 0.5, eqLowDB: -1, eqMidDB: 2.0, eqHighDB: 1.5, compressorAmount: 0.75, reverbWet: 0, delayWet: nil, highPassHz: 75, pan: nil)
+            case .podcastWarm:
+                AudioEffectSettings(voiceIsolation: true, voiceIsolationStrength: 0.65, eqLowDB: 2.5, eqMidDB: 1.5, eqHighDB: 1.0, compressorAmount: 0.55, reverbWet: 0.05, delayWet: nil, highPassHz: 60, pan: nil)
+            case .bassBoost:
+                AudioEffectSettings(voiceIsolation: false, voiceIsolationStrength: 0.5, eqLowDB: 7.5, eqMidDB: 0, eqHighDB: 1, compressorAmount: 0.3, reverbWet: 0, delayWet: nil, highPassHz: nil, pan: nil)
+            case .highPass80:
+                AudioEffectSettings(voiceIsolation: false, voiceIsolationStrength: 0.5, eqLowDB: -4, eqMidDB: 0, eqHighDB: 0, compressorAmount: 0.1, reverbWet: 0, delayWet: nil, highPassHz: 100, pan: nil)
+            case .lowPassMuffled:
+                AudioEffectSettings(voiceIsolation: false, voiceIsolationStrength: 0.5, eqLowDB: 3, eqMidDB: -4, eqHighDB: -12, compressorAmount: 0.2, reverbWet: 0.08, delayWet: nil, highPassHz: nil, pan: nil)
+            case .hallReverb:
+                AudioEffectSettings(voiceIsolation: false, voiceIsolationStrength: 0.5, eqLowDB: 0, eqMidDB: 0, eqHighDB: 1, compressorAmount: 0.2, reverbWet: 0.55, delayWet: 0.15, highPassHz: nil, pan: nil)
+            case .smallRoom:
+                AudioEffectSettings(voiceIsolation: false, voiceIsolationStrength: 0.5, eqLowDB: 0, eqMidDB: 1, eqHighDB: -1, compressorAmount: 0.15, reverbWet: 0.24, delayWet: nil, highPassHz: nil, pan: nil)
+            case .telephone:
+                AudioEffectSettings(voiceIsolation: false, voiceIsolationStrength: 0.5, eqLowDB: -12, eqMidDB: 8, eqHighDB: -10, compressorAmount: 0.6, reverbWet: 0, delayWet: nil, highPassHz: 300, pan: nil)
+            case .vintagePhone:
+                AudioEffectSettings(voiceIsolation: false, voiceIsolationStrength: 0.5, eqLowDB: -12, eqMidDB: 9.5, eqHighDB: -12, compressorAmount: 0.75, reverbWet: 0.08, delayWet: nil, highPassHz: 300, pan: nil)
+            case .megaphone:
+                AudioEffectSettings(voiceIsolation: false, voiceIsolationStrength: 0.5, eqLowDB: -10, eqMidDB: 10, eqHighDB: 4, compressorAmount: 0.85, reverbWet: 0.12, delayWet: 0.08, highPassHz: 280, pan: nil)
+            case .warmVinyl:
+                AudioEffectSettings(voiceIsolation: false, voiceIsolationStrength: 0.5, eqLowDB: 3, eqMidDB: 1, eqHighDB: -4.5, compressorAmount: 0.35, reverbWet: 0.12, delayWet: nil, highPassHz: 80, pan: nil)
+            case .lofi:
+                AudioEffectSettings(voiceIsolation: false, voiceIsolationStrength: 0.5, eqLowDB: 2, eqMidDB: -2, eqHighDB: -8, compressorAmount: 0.45, reverbWet: 0.18, delayWet: nil, highPassHz: 140, pan: nil)
+            case .subtleEcho:
+                AudioEffectSettings(voiceIsolation: false, voiceIsolationStrength: 0.5, eqLowDB: 0, eqMidDB: 0, eqHighDB: 0, compressorAmount: 0.15, reverbWet: 0.15, delayWet: 0.22, highPassHz: nil, pan: nil)
+            case .delayEcho:
+                AudioEffectSettings(voiceIsolation: false, voiceIsolationStrength: 0.5, eqLowDB: 0, eqMidDB: 0, eqHighDB: 0, compressorAmount: 0.2, reverbWet: 0.25, delayWet: 0.48, highPassHz: nil, pan: nil)
+            case .underwater:
+                AudioEffectSettings(voiceIsolation: false, voiceIsolationStrength: 0.5, eqLowDB: 5, eqMidDB: -8, eqHighDB: -12, compressorAmount: 0.3, reverbWet: 0.45, delayWet: 0.12, highPassHz: nil, pan: nil)
+            }
+        }
     }
 }
 
@@ -161,6 +247,10 @@ struct CaptionStyle: Codable, Hashable {
         case minimalShadow = "minimal_shadow"
         case neonGlow = "neon_glow"
         case highlightBanner = "highlight_banner"
+        case cinemaLetterbox = "cinema_letterbox"
+        case newsTicker = "news_ticker"
+        case handwrittenWarm = "handwritten_warm"
+        case boldComic = "bold_comic"
 
         var id: String { rawValue }
         var label: String {
@@ -171,6 +261,10 @@ struct CaptionStyle: Codable, Hashable {
             case .minimalShadow: "极简电影柔影"
             case .neonGlow: "霓虹潮酷发光"
             case .highlightBanner: "活力橙底标题"
+            case .cinemaLetterbox: "电影宽银幕条"
+            case .newsTicker: "新闻资讯底条"
+            case .handwrittenWarm: "暖色手写质感"
+            case .boldComic: "综艺爆款红框"
             }
         }
     }
@@ -249,6 +343,29 @@ struct CaptionStyle: Codable, Hashable {
     var animation: Animation? = nil
     var textColor: TextColor? = nil
     var fontName: String? = nil
+    var fontWeightName: String? = nil
+    var customHexColor: String? = nil
+    var highlightHexColor: String? = nil
+    var strokeWidth: Double? = nil
+    var strokeColorHex: String? = nil
+    var strokeOpacity: Double? = nil
+    var backgroundColorHex: String? = nil
+    var backgroundOpacity: Double? = nil
+    var backgroundRadius: Double? = nil
+    var shadowRadius: Double? = nil
+    var shadowOpacity: Double? = nil
+    var letterSpacing: Double? = nil
+    var lineHeight: Double? = nil
+    var verticalOffset: Double? = nil
+    var horizontalAlign: String? = nil   // "leading", "center", "trailing"
+    var horizontalAnchor: String? = nil  // "leading", "center", "trailing" (for 3x3 grid)
+    var rotation: Double? = nil
+    var opacity: Double? = nil
+    var highlightEnabled: Bool? = nil
+    var highlightUnit: String? = nil     // "word", "line"
+    var highlightMode: String? = nil     // "text", "block"
+    var blendModeName: String? = nil     // "normal", "multiply", "screen", "overlay", "softLight"
+    var presetBadgeID: String? = nil
 
     var effectiveAnimation: Animation { animation ?? .none }
     var effectiveTextColor: TextColor { textColor ?? .auto }
@@ -260,7 +377,7 @@ struct CaptionStyle: Codable, Hashable {
     static let standard = CaptionStyle()
 
     var isValid: Bool {
-        fontScale.isFinite && (0.6...1.8).contains(fontScale)
+        fontScale.isFinite && (0.5...2.4).contains(fontScale)
     }
 }
 
@@ -425,6 +542,12 @@ struct MotionGraphicOverlay: Codable, Identifiable, Hashable {
         case lowerThird = "lower_third"
         case calloutBadge = "callout_badge"
         case chapterBanner = "chapter_banner"
+        case keywordCard = "keyword_card"
+        case calloutPointer = "callout_pointer"
+        case progressBar = "progress_bar"
+        case statMetric = "stat_metric"
+        case quoteCard = "quote_card"
+        case socialFollow = "social_follow"
 
         var id: String { rawValue }
         var label: String {
@@ -433,6 +556,72 @@ struct MotionGraphicOverlay: Codable, Identifiable, Hashable {
             case .lowerThird: "人名条 / Lower-Third"
             case .calloutBadge: "重点强调标签"
             case .chapterBanner: "章节横幅"
+            case .keywordCard: "高亮关键词卡片"
+            case .calloutPointer: "标注指引框"
+            case .progressBar: "动态进度条"
+            case .statMetric: "数据指标卡"
+            case .quoteCard: "金句引述卡"
+            case .socialFollow: "关注点赞条"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .titleCard: "textformat.size.larger"
+            case .lowerThird: "person.text.rectangle"
+            case .calloutBadge: "tag.fill"
+            case .chapterBanner: "bookmark.fill"
+            case .keywordCard: "highlighter"
+            case .calloutPointer: "arrow.up.left.and.arrow.down.right.circle.fill"
+            case .progressBar: "chart.bar.fill"
+            case .statMetric: "number.square.fill"
+            case .quoteCard: "quote.opening"
+            case .socialFollow: "bell.badge.fill"
+            }
+        }
+
+        var defaultAccentHex: String {
+            switch self {
+            case .titleCard: "#F59E0B"
+            case .lowerThird: "#3B82F6"
+            case .calloutBadge: "#EF4444"
+            case .chapterBanner: "#8B5CF6"
+            case .keywordCard: "#F97316"
+            case .calloutPointer: "#06B6D4"
+            case .progressBar: "#10B981"
+            case .statMetric: "#6366F1"
+            case .quoteCard: "#EC4899"
+            case .socialFollow: "#F43F5E"
+            }
+        }
+
+        var defaultTitle: String {
+            switch self {
+            case .titleCard: "核心主题标题"
+            case .lowerThird: "主讲人姓名"
+            case .calloutBadge: "划重点"
+            case .chapterBanner: "01 / 第一章"
+            case .keywordCard: "关键洞察"
+            case .calloutPointer: "注意这里"
+            case .progressBar: "章节进度"
+            case .statMetric: "98.5%"
+            case .quoteCard: "把复杂的事讲清楚，就是最好的剪辑。"
+            case .socialFollow: "点赞 · 关注不迷路"
+            }
+        }
+
+        var defaultSubtitle: String {
+            switch self {
+            case .titleCard: "副标题或核心观点说明"
+            case .lowerThird: "头衔 / 身份说明"
+            case .calloutBadge: "核心要点提醒"
+            case .chapterBanner: "本节要点概览"
+            case .keywordCard: "一句话补充解释关键词"
+            case .calloutPointer: "细节标注说明"
+            case .progressBar: "正在进行中"
+            case .statMetric: "核心增长指标同比提升"
+            case .quoteCard: "— 出处 / 作者"
+            case .socialFollow: "@你的账号名"
             }
         }
     }
@@ -465,6 +654,69 @@ struct TimelineMarker: Codable, Identifiable, Hashable {
     }
 }
 
+enum KeyframeEasing: String, Codable, CaseIterable, Identifiable {
+    case linear
+    case easeIn
+    case easeOut
+    case easeInOut
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .linear: "线性"
+        case .easeIn: "缓入"
+        case .easeOut: "缓出"
+        case .easeInOut: "缓入缓出"
+        }
+    }
+
+    func apply(_ u: Double) -> Double {
+        let t = max(0, min(1, u))
+        switch self {
+        case .linear: return t
+        case .easeIn: return t * t
+        case .easeOut: return 1 - (1 - t) * (1 - t)
+        case .easeInOut: return t * t * (3.0 - 2.0 * t)
+        }
+    }
+}
+
+enum SpeedCurvePreset: String, Codable, CaseIterable, Identifiable {
+    case none
+    case montage
+    case heroMoment
+    case bullet
+    case jumpCut
+    case flashIn
+    case flashOut
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .none: "恒速"
+        case .montage: "蒙太奇"
+        case .heroMoment: "英雄时刻"
+        case .bullet: "子弹时间"
+        case .jumpCut: "跳切加速"
+        case .flashIn: "先快后慢"
+        case .flashOut: "先慢后快"
+        }
+    }
+
+    /// Suggested effective playback multiplier when applied as a quick curve preset.
+    var effectiveSpeedMultiplier: Double {
+        switch self {
+        case .none: 1.0
+        case .montage: 1.35
+        case .heroMoment: 0.65
+        case .bullet: 0.5
+        case .jumpCut: 1.8
+        case .flashIn: 1.25
+        case .flashOut: 1.25
+        }
+    }
+}
+
 struct ClipKeyframe: Codable, Identifiable, Hashable {
     var id = UUID()
     /// Time in seconds relative to the clip's timeline start (0 = clip start).
@@ -474,6 +726,7 @@ struct ClipKeyframe: Codable, Identifiable, Hashable {
     var offsetX: Double?
     var offsetY: Double?
     var rotation: Double?
+    var easing: KeyframeEasing?
 
     var isValid: Bool {
         time.isFinite && (0...86_400).contains(time)
@@ -503,6 +756,7 @@ struct Clip: Codable, Identifiable, Hashable {
     var fadeOut: Double?
     var zoomEnd: Double?
     var speed: Double?
+    var speedCurve: SpeedCurvePreset?
     var colorFilter: ColorFilterPreset?
     var lutURL: URL?
     var lutIntensity: Double?
@@ -513,12 +767,23 @@ struct Clip: Codable, Identifiable, Hashable {
     var contrast: Double?
     var saturation: Double?
     var temperature: Double?
+    var shadowLift: Double?
+    var midtoneGamma: Double?
+    var highlightGain: Double?
     var vignette: Double?
     var blurRadius: Double?
     var sharpen: Double?
     var filmGrain: Double?
     var glitchSplit: Double?
+    var cameraShake: Double?
+    var localMosaic: Double?
+    var stageSpotlight: Double?
+    var retroCRT: Double?
+    var tiltShift: Double?
+    var magnify: Double?
     var beautySmooth: Double?
+    var beautyBrighten: Double?
+    var beautyRosy: Double?
     var offsetX: Double?
     var offsetY: Double?
     var rotation: Double?
@@ -533,12 +798,66 @@ struct Clip: Codable, Identifiable, Hashable {
     var transitionIn: VideoTransitionPreset?
     var transitionDuration: Double?
     var verticalBlurFill: Bool?
+    var disabled: Bool?
     var title: String?
     var originalURL: URL?
 
     var track: Int { lane ?? 1 }
     var effectiveSpeed: Double { speed ?? 1 }
     var length: Double { (end - start) / effectiveSpeed }
+    var isDisabled: Bool { disabled == true }
+
+    func applyingAttributes(from source: Clip) -> Clip {
+        var copy = self
+        copy.volume = source.volume
+        copy.opacity = source.opacity
+        copy.zoom = source.zoom
+        copy.fadeIn = source.fadeIn
+        copy.fadeOut = source.fadeOut
+        copy.zoomEnd = source.zoomEnd
+        copy.colorFilter = source.colorFilter
+        copy.lutURL = source.lutURL
+        copy.lutIntensity = source.lutIntensity
+        copy.keying = source.keying
+        copy.audioEffects = source.audioEffects
+        copy.exposure = source.exposure
+        copy.contrast = source.contrast
+        copy.saturation = source.saturation
+        copy.temperature = source.temperature
+        copy.shadowLift = source.shadowLift
+        copy.midtoneGamma = source.midtoneGamma
+        copy.highlightGain = source.highlightGain
+        copy.vignette = source.vignette
+        copy.blurRadius = source.blurRadius
+        copy.sharpen = source.sharpen
+        copy.filmGrain = source.filmGrain
+        copy.glitchSplit = source.glitchSplit
+        copy.cameraShake = source.cameraShake
+        copy.localMosaic = source.localMosaic
+        copy.stageSpotlight = source.stageSpotlight
+        copy.retroCRT = source.retroCRT
+        copy.tiltShift = source.tiltShift
+        copy.magnify = source.magnify
+        copy.beautySmooth = source.beautySmooth
+        copy.beautyBrighten = source.beautyBrighten
+        copy.beautyRosy = source.beautyRosy
+        copy.speedCurve = source.speedCurve
+        copy.offsetX = source.offsetX
+        copy.offsetY = source.offsetY
+        copy.rotation = source.rotation
+        copy.flipHorizontal = source.flipHorizontal
+        copy.flipVertical = source.flipVertical
+        copy.maskShape = source.maskShape
+        copy.cropTop = source.cropTop
+        copy.cropBottom = source.cropBottom
+        copy.cropLeft = source.cropLeft
+        copy.cropRight = source.cropRight
+        copy.keyframes = source.keyframes
+        copy.transitionIn = source.transitionIn
+        copy.transitionDuration = source.transitionDuration
+        copy.verticalBlurFill = source.verticalBlurFill
+        return copy
+    }
 
     var name: String { title ?? url.lastPathComponent }
     var range: CMTimeRange {
@@ -749,8 +1068,7 @@ fileprivate struct CompositorLayerSpec: @unchecked Sendable {
             if elapsed >= a.time && elapsed <= b.time {
                 let span = max(1e-5, b.time - a.time)
                 let u = (elapsed - a.time) / span
-                // Smoothstep cubic ease-in-out
-                let eased = u * u * (3.0 - 2.0 * u)
+                let eased = (a.easing ?? .easeInOut).apply(u)
                 return (
                     lerp(a.opacity, b.opacity, eased),
                     lerp(a.zoom, b.zoom, eased),
@@ -1133,6 +1451,20 @@ final class StudioVideoCompositor: NSObject, AVVideoCompositing, @unchecked Send
                 "inputTargetNeutral": CIVector(x: 6500 - temp * 2400, y: temp * 18)
             ])
         }
+        let lift = clip.shadowLift ?? 0
+        let gamma = clip.midtoneGamma ?? 1
+        let gain = clip.highlightGain ?? 1
+        if abs(lift) > 0.005 || abs(gain - 1) > 0.005 {
+            image = image.applyingFilter("CIHighlightShadowAdjust", parameters: [
+                "inputShadowAmount": max(-1, min(1, lift)),
+                "inputHighlightAmount": max(0.2, min(1.8, gain))
+            ])
+        }
+        if abs(gamma - 1) > 0.005 {
+            image = image.applyingFilter("CIGammaAdjust", parameters: [
+                "inputPower": max(0.35, min(2.5, 1.0 / max(0.35, gamma)))
+            ])
+        }
         return image
     }
 
@@ -1156,6 +1488,90 @@ final class StudioVideoCompositor: NSObject, AVVideoCompositing, @unchecked Send
                 .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.0 + beauty * 0.04])
             let alpha = CGFloat(min(0.82, beauty * 0.78))
             image = Self.multiplyAlpha(smoothed, by: alpha).composited(over: image).cropped(to: canvasRect)
+        }
+        if let brighten = clip.beautyBrighten, brighten > 0.02 {
+            image = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: brighten * 0.45])
+        }
+        if let rosy = clip.beautyRosy, rosy > 0.02 {
+            image = image.applyingFilter("CITemperatureAndTint", parameters: [
+                "inputNeutral": CIVector(x: 6500, y: 0),
+                "inputTargetNeutral": CIVector(x: 6500 - rosy * 550, y: rosy * 22)
+            ])
+        }
+        if let shake = clip.cameraShake, shake > 0.02 {
+            let t = time.seconds
+            let dx = CGFloat(sin(t * 29.0) * 14.0 * shake + cos(t * 17.0) * 6.0 * shake)
+            let dy = CGFloat(cos(t * 23.0) * 12.0 * shake + sin(t * 31.0) * 5.0 * shake)
+            let zoomPad = CGFloat(1.0 + shake * 0.08)
+            let cx = canvasRect.midX, cy = canvasRect.midY
+            let xform = CGAffineTransform(translationX: cx + dx, y: cy + dy)
+                .scaledBy(x: zoomPad, y: zoomPad)
+                .translatedBy(x: -cx, y: -cy)
+            image = image.transformed(by: xform).cropped(to: canvasRect)
+        }
+        if let mosaic = clip.localMosaic, mosaic > 0.02 {
+            let scale = max(4.0, mosaic * 42.0)
+            image = image.applyingFilter("CIPixellate", parameters: [
+                kCIInputScaleKey: scale,
+                kCIInputCenterKey: CIVector(x: canvasRect.midX, y: canvasRect.midY)
+            ]).cropped(to: canvasRect)
+        }
+        if let spot = clip.stageSpotlight, spot > 0.02 {
+            let minDim = min(canvasRect.width, canvasRect.height)
+            let r0 = minDim * CGFloat(0.24 - spot * 0.08)
+            let r1 = minDim * CGFloat(0.58 - spot * 0.14)
+            if let mask = CIFilter(name: "CIRadialGradient", parameters: [
+                "inputCenter": CIVector(x: canvasRect.midX, y: canvasRect.midY),
+                "inputRadius0": max(20, r0),
+                "inputRadius1": max(40, r1),
+                "inputColor0": CIColor.white,
+                "inputColor1": CIColor.black
+            ])?.outputImage?.cropped(to: canvasRect) {
+                let darkened = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: -1.8 * spot])
+                image = image.applyingFilter("CIBlendWithMask", parameters: [
+                    kCIInputBackgroundImageKey: darkened,
+                    kCIInputMaskImageKey: mask
+                ]).cropped(to: canvasRect)
+            }
+        }
+        if let crt = clip.retroCRT, crt > 0.02 {
+            let vintage = image.applyingFilter("CIColorControls", parameters: [
+                kCIInputContrastKey: 1.0 + crt * 0.25,
+                kCIInputSaturationKey: 1.0 - crt * 0.25
+            ])
+            if let stripes = CIFilter(name: "CIStripesGenerator", parameters: [
+                "inputColor0": CIColor(red: 0, green: 0, blue: 0, alpha: CGFloat(crt * 0.32)),
+                "inputColor1": CIColor.clear,
+                "inputWidth": 3.0
+            ])?.outputImage?.transformed(by: CGAffineTransform(rotationAngle: .pi / 2)).cropped(to: canvasRect) {
+                image = stripes.composited(over: vintage).cropped(to: canvasRect)
+            } else {
+                image = vintage
+            }
+        }
+        if let tilt = clip.tiltShift, tilt > 0.02 {
+            let blurred = image.clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: tilt * 14.0])
+                .cropped(to: canvasRect)
+            let bandH = canvasRect.height * 0.34
+            let sharpRect = CGRect(x: 0, y: canvasRect.midY - bandH / 2, width: canvasRect.width, height: bandH)
+            let mask = CIImage(color: .white).cropped(to: sharpRect)
+                .composited(over: CIImage(color: .black).cropped(to: canvasRect))
+                .clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: canvasRect.height * 0.08])
+                .cropped(to: canvasRect)
+            image = image.applyingFilter("CIBlendWithMask", parameters: [
+                kCIInputBackgroundImageKey: blurred,
+                kCIInputMaskImageKey: mask
+            ]).cropped(to: canvasRect)
+        }
+        if let mag = clip.magnify, mag > 0.02 {
+            let radius = min(canvasRect.width, canvasRect.height) * 0.26
+            image = image.applyingFilter("CIBumpDistortion", parameters: [
+                kCIInputCenterKey: CIVector(x: canvasRect.midX, y: canvasRect.midY),
+                kCIInputRadiusKey: radius,
+                kCIInputScaleKey: mag * 0.65
+            ]).cropped(to: canvasRect)
         }
         if let vig = clip.vignette, vig > 0.02 {
             image = image.applyingFilter("CIVignette", parameters: [
@@ -1592,6 +2008,7 @@ struct Timeline {
         for clip in placed {
             try Task.checkCancellation()
             guard clip.isValid else { throw EditError.invalidClip(clip.name) }
+            if clip.isDisabled { continue }
             let state = trackStates[clip.track] ?? TimelineTrackState()
             let asset = AVURLAsset(url: clip.url)
             let audioAsset: AVURLAsset
@@ -1749,10 +2166,10 @@ struct Timeline {
 
     private static func computeSpeechIntervals(placed: [Clip], trackStates: [Int: TimelineTrackState]) -> [(start: Double, end: Double)] {
         let hasVideoSpeech = placed.contains {
-            $0.track > 0 && $0.audioOnly != true && ($0.volume ?? 1) > 0.05 && trackStates[$0.track]?.muted != true
+            !$0.isDisabled && $0.track > 0 && $0.audioOnly != true && ($0.volume ?? 1) > 0.05 && trackStates[$0.track]?.muted != true
         }
         let speechSources = placed.filter { clip in
-            guard (clip.volume ?? 1) > 0.05, trackStates[clip.track]?.muted != true else { return false }
+            guard !clip.isDisabled, (clip.volume ?? 1) > 0.05, trackStates[clip.track]?.muted != true else { return false }
             return hasVideoSpeech ? (clip.track > 0 && clip.audioOnly != true) : (clip.track == -1)
         }
         let raw = speechSources.map { clip in
@@ -2195,7 +2612,7 @@ final class StyledCaptionRenderer: @unchecked Sendable {
         let measured = CTFramesetterSuggestFrameSizeWithConstraints(
             framesetter, CFRange(), nil, CGSize(width: CGFloat(maxBoxWidth - 48), height: CGFloat(canvasHeight / 2)), nil
         )
-        let hasBox = style.preset == .pillBox || style.preset == .highlightBanner
+        let hasBox = style.preset == .pillBox || style.preset == .highlightBanner || style.preset == .cinemaLetterbox || style.preset == .newsTicker || style.preset == .handwrittenWarm || style.preset == .boldComic
         let padX: CGFloat = hasBox ? 28 : 20
         let padY: CGFloat = hasBox ? 16 : 14
         let cardWidth = min(maxBoxWidth, max(120, Int(ceil(measured.width + padX * 2))))
@@ -2206,21 +2623,54 @@ final class StyledCaptionRenderer: @unchecked Sendable {
                                       bytesPerRow: 0, space: space,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
 
-        if style.preset == .pillBox {
-            let pillRect = CGRect(x: 4, y: 4, width: CGFloat(cardWidth - 8), height: CGFloat(cardHeight - 8))
+        let pillRect = CGRect(x: 4, y: 4, width: CGFloat(cardWidth - 8), height: CGFloat(cardHeight - 8))
+        switch style.preset {
+        case .pillBox:
             let path = CGPath(roundedRect: pillRect, cornerWidth: 14, cornerHeight: 14, transform: nil)
             context.setFillColor(CGColor(red: 0.06, green: 0.07, blue: 0.09, alpha: 0.82))
             context.addPath(path)
             context.fillPath()
-        } else if style.preset == .highlightBanner {
-            let pillRect = CGRect(x: 4, y: 4, width: CGFloat(cardWidth - 8), height: CGFloat(cardHeight - 8))
+        case .highlightBanner:
             let path = CGPath(roundedRect: pillRect, cornerWidth: 12, cornerHeight: 12, transform: nil)
             context.setFillColor(CGColor(red: 0.94, green: 0.44, blue: 0.16, alpha: 0.94))
             context.addPath(path)
             context.fillPath()
-        } else if style.preset == .neonGlow {
+        case .cinemaLetterbox:
+            let path = CGPath(roundedRect: pillRect, cornerWidth: 6, cornerHeight: 6, transform: nil)
+            context.setFillColor(CGColor(red: 0.03, green: 0.04, blue: 0.06, alpha: 0.88))
+            context.addPath(path)
+            context.fillPath()
+            context.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.18))
+            context.setLineWidth(1.2)
+            context.addPath(path)
+            context.strokePath()
+        case .newsTicker:
+            let path = CGPath(roundedRect: pillRect, cornerWidth: 8, cornerHeight: 8, transform: nil)
+            context.setFillColor(CGColor(red: 0.08, green: 0.16, blue: 0.34, alpha: 0.92))
+            context.addPath(path)
+            context.fillPath()
+            let bar = CGRect(x: 4, y: 4, width: 7, height: CGFloat(cardHeight - 8))
+            context.setFillColor(CGColor(red: 0.93, green: 0.22, blue: 0.26, alpha: 1))
+            context.fill(bar)
+        case .handwrittenWarm:
+            let path = CGPath(roundedRect: pillRect, cornerWidth: 18, cornerHeight: 18, transform: nil)
+            context.setFillColor(CGColor(red: 0.28, green: 0.19, blue: 0.12, alpha: 0.82))
+            context.addPath(path)
+            context.fillPath()
+        case .boldComic:
+            let path = CGPath(roundedRect: pillRect, cornerWidth: 12, cornerHeight: 12, transform: nil)
+            context.setShadow(offset: CGSize(width: 4, height: -4), blur: 0, color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.9))
+            context.setFillColor(CGColor(red: 0.86, green: 0.12, blue: 0.28, alpha: 0.96))
+            context.addPath(path)
+            context.fillPath()
+            context.setShadow(offset: .zero, blur: 0, color: nil)
+            context.setStrokeColor(CGColor(red: 1, green: 0.95, blue: 0.45, alpha: 0.95))
+            context.setLineWidth(2.2)
+            context.addPath(path)
+            context.strokePath()
+        case .neonGlow:
             context.setShadow(offset: .zero, blur: 14, color: CGColor(red: 0.56, green: 0.24, blue: 1.0, alpha: 0.95))
-        } else {
+        default:
             context.setShadow(offset: CGSize(width: 0, height: -3), blur: style.preset == .minimalShadow ? 9 : 6,
                               color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.88))
         }
@@ -2245,35 +2695,41 @@ enum MotionGraphicRenderer {
             let duration = max(0.05, item.end - item.start)
             let elapsed = time - item.start
             let remaining = item.end - time
+            let progress = min(1.0, max(0.0, elapsed / duration))
             let animDur = min(0.35, duration / 3.0)
             let enterT = min(1.0, max(0.0, elapsed / max(0.01, animDur)))
             let exitT = min(1.0, max(0.0, remaining / max(0.01, animDur)))
             let easedEnter = 1.0 - pow(1.0 - enterT, 3.0)
             let alpha = CGFloat(min(easedEnter, exitT))
-            guard alpha > 0.01, let card = renderCard(item, canvas: canvas) else { continue }
+            guard alpha > 0.01, let card = renderCard(item, canvas: canvas, progress: progress) else { continue }
 
             let slideOffset = CGFloat((1.0 - easedEnter) * 32.0)
             var originX: CGFloat
             var originY: CGFloat
             switch item.kind {
-            case .titleCard:
+            case .titleCard, .keywordCard, .statMetric, .quoteCard:
                 originX = (canvas.width - card.extent.width) / 2
                 originY = (canvas.height - card.extent.height) / 2 - slideOffset
             case .lowerThird:
                 originX = canvas.width * 0.06 - slideOffset
                 originY = canvas.height * 0.14
-            case .calloutBadge:
+            case .calloutBadge, .calloutPointer:
                 originX = canvas.width - card.extent.width - canvas.width * 0.06 + slideOffset
-                originY = canvas.height * 0.78
+                originY = canvas.height * 0.74
             case .chapterBanner:
                 originX = (canvas.width - card.extent.width) / 2
                 originY = canvas.height * 0.80 + slideOffset
+            case .progressBar, .socialFollow:
+                originX = (canvas.width - card.extent.width) / 2
+                originY = canvas.height * 0.10 - slideOffset
             }
 
-            if item.position == .top && item.kind != .calloutBadge && item.kind != .chapterBanner {
+            if item.position == .top && item.kind != .calloutBadge && item.kind != .chapterBanner && item.kind != .calloutPointer {
                 originY = canvas.height * 0.78
-            } else if item.position == .middle && item.kind != .titleCard {
+            } else if item.position == .middle && item.kind != .titleCard && item.kind != .keywordCard && item.kind != .statMetric && item.kind != .quoteCard {
                 originY = (canvas.height - card.extent.height) / 2
+            } else if item.position == .bottom && (item.kind == .keywordCard || item.kind == .statMetric || item.kind == .quoteCard) {
+                originY = canvas.height * 0.14
             }
 
             var placed = card.transformed(by: CGAffineTransform(translationX: originX, y: originY))
@@ -2287,32 +2743,54 @@ enum MotionGraphicRenderer {
         return result
     }
 
-    private static func renderCard(_ item: MotionGraphicOverlay, canvas: CGSize) -> CIImage? {
+    private static func renderCard(_ item: MotionGraphicOverlay, canvas: CGSize, progress: Double) -> CIImage? {
         let scale = max(0.5, min(canvas.width, canvas.height) / 1080.0)
-        let titleSize = (item.kind == .titleCard ? 54.0 : (item.kind == .calloutBadge ? 30.0 : 38.0)) * scale
-        let subSize = (item.kind == .titleCard ? 28.0 : 22.0) * scale
-        let padX = 28.0 * scale
-        let padY = 18.0 * scale
-        let barW = (item.kind == .lowerThird ? 8.0 : 0.0) * scale
+        let titleSize: CGFloat = switch item.kind {
+        case .titleCard: 54.0 * scale
+        case .statMetric: 66.0 * scale
+        case .keywordCard: 48.0 * scale
+        case .calloutBadge, .calloutPointer, .socialFollow: 30.0 * scale
+        case .progressBar: 26.0 * scale
+        case .quoteCard: 36.0 * scale
+        default: 38.0 * scale
+        }
+        let subSize = (item.kind == .titleCard || item.kind == .statMetric ? 26.0 : 21.0) * scale
+        let padX = (item.kind == .socialFollow ? 32.0 : 28.0) * scale
+        let padY = (item.kind == .progressBar ? 16.0 : 18.0) * scale
+        let barW: CGFloat = (item.kind == .lowerThird || item.kind == .quoteCard) ? 8.0 * scale : 0.0
+        let pointerExtraW: CGFloat = item.kind == .calloutPointer ? 48.0 * scale : 0.0
+        let progressTrackH: CGFloat = item.kind == .progressBar ? 14.0 * scale : 0.0
 
         let titleFont = CTFontCreateWithName("PingFangSC-Semibold" as CFString, titleSize, nil)
         let subFont = CTFontCreateWithName("PingFangSC-Regular" as CFString, subSize, nil)
 
-        let accent = cgColor(fromHex: item.accentHex ?? "#F59E0B")
+        let accent = cgColor(fromHex: item.accentHex ?? item.kind.defaultAccentHex)
+        let titleColor: CGColor = item.kind == .statMetric ? accent : CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+        let displayTitle = item.kind == .quoteCard ? "“\(item.title)”" : item.title
         let titleAttr: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): titleFont,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): titleColor
         ]
-        let titleStr = NSAttributedString(string: item.title, attributes: titleAttr)
+        let titleStr = NSAttributedString(string: displayTitle, attributes: titleAttr)
         let titleFS = CTFramesetterCreateWithAttributedString(titleStr)
-        let maxTextW = canvas.width * (item.kind == .titleCard ? 0.78 : 0.62)
+        let maxTextW = canvas.width * (item.kind == .titleCard || item.kind == .quoteCard ? 0.78 : 0.62)
         let titleMeasured = CTFramesetterSuggestFrameSizeWithConstraints(
             titleFS, CFRange(), nil, CGSize(width: maxTextW, height: canvas.height * 0.4), nil
         )
 
+        let subText: String?
+        if item.kind == .progressBar {
+            let pct = Int((progress * 100.0).rounded())
+            let base = item.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            subText = base.isEmpty ? "\(pct)%" : "\(base) · \(pct)%"
+        } else {
+            let raw = item.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+            subText = (raw?.isEmpty == false) ? raw : nil
+        }
+
         var subFS: CTFramesetter?
         var subMeasured = CGSize.zero
-        if let sub = item.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty {
+        if let sub = subText {
             let subAttr: [NSAttributedString.Key: Any] = [
                 NSAttributedString.Key(kCTFontAttributeName as String): subFont,
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 0.86, green: 0.89, blue: 0.94, alpha: 0.95)
@@ -2325,9 +2803,10 @@ enum MotionGraphicRenderer {
         }
 
         let gap = subFS != nil ? 8.0 * scale : 0
-        let contentW = max(titleMeasured.width, subMeasured.width)
-        let contentH = titleMeasured.height + gap + subMeasured.height
-        let cardW = max(64, Int(ceil(contentW + padX * 2 + barW + 16 * scale)))
+        let minCardContentW: CGFloat = item.kind == .progressBar ? min(canvas.width * 0.62, 520 * scale) : 0
+        let contentW = max(minCardContentW, max(titleMeasured.width, subMeasured.width))
+        let contentH = titleMeasured.height + gap + subMeasured.height + (progressTrackH > 0 ? progressTrackH + 14 * scale : 0)
+        let cardW = max(64, Int(ceil(contentW + padX * 2 + barW + pointerExtraW + 16 * scale)))
         let cardH = max(44, Int(ceil(contentH + padY * 2 + 12 * scale)))
 
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
@@ -2337,39 +2816,85 @@ enum MotionGraphicRenderer {
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
               ) else { return nil }
 
-        let bgRect = CGRect(x: 4, y: 4, width: CGFloat(cardW - 8), height: CGFloat(cardH - 8))
-        let corner = (item.kind == .calloutBadge ? CGFloat(cardH) / 2.2 : 14.0 * scale)
+        let boxX: CGFloat = 4 + pointerExtraW
+        let bgRect = CGRect(x: boxX, y: 4, width: CGFloat(cardW) - boxX - 4, height: CGFloat(cardH - 8))
+        let isPill = item.kind == .calloutBadge || item.kind == .socialFollow
+        let corner = isPill ? CGFloat(cardH) / 2.2 : 14.0 * scale
         let bgPath = CGPath(roundedRect: bgRect, cornerWidth: corner, cornerHeight: corner, transform: nil)
-        let bgColor: CGColor = item.kind == .calloutBadge
+        let bgColor: CGColor = (item.kind == .calloutBadge || item.kind == .socialFollow)
             ? accent
-            : CGColor(red: 0.07, green: 0.08, blue: 0.11, alpha: 0.84)
+            : CGColor(red: 0.07, green: 0.08, blue: 0.11, alpha: 0.86)
         ctx.setFillColor(bgColor)
         ctx.addPath(bgPath)
         ctx.fillPath()
 
-        if item.kind != .calloutBadge {
+        // Border styling per template
+        if item.kind == .keywordCard || item.kind == .calloutPointer {
+            ctx.setStrokeColor(accent)
+            ctx.setLineWidth(max(2, 2.5 * scale))
+            ctx.addPath(bgPath)
+            ctx.strokePath()
+        } else if !isPill {
             ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.16))
             ctx.setLineWidth(max(1, 1.5 * scale))
             ctx.addPath(bgPath)
             ctx.strokePath()
         }
 
+        // Top accent bar for statMetric
+        if item.kind == .statMetric {
+            let topBar = CGRect(x: bgRect.minX + 18 * scale, y: bgRect.maxY - 6 * scale, width: bgRect.width - 36 * scale, height: 4 * scale)
+            ctx.setFillColor(accent)
+            ctx.addPath(CGPath(roundedRect: topBar, cornerWidth: 2 * scale, cornerHeight: 2 * scale, transform: nil))
+            ctx.fillPath()
+        }
+
+        // Pointer dot + leader line for calloutPointer
+        if item.kind == .calloutPointer {
+            let midY = CGFloat(cardH) * 0.5
+            let dotR = 7.0 * scale
+            ctx.setFillColor(accent)
+            ctx.fillEllipse(in: CGRect(x: 6 * scale, y: midY - dotR, width: dotR * 2, height: dotR * 2))
+            ctx.setStrokeColor(accent)
+            ctx.setLineWidth(max(2, 2.5 * scale))
+            ctx.move(to: CGPoint(x: 6 * scale + dotR * 2, y: midY))
+            ctx.addLine(to: CGPoint(x: boxX, y: midY))
+            ctx.strokePath()
+        }
+
         if barW > 0 {
-            let barRect = CGRect(x: 12 * scale, y: 12 * scale, width: barW, height: CGFloat(cardH) - 24 * scale)
+            let barRect = CGRect(x: boxX + 10 * scale, y: 12 * scale, width: barW, height: CGFloat(cardH) - 24 * scale)
             let barPath = CGPath(roundedRect: barRect, cornerWidth: barW / 2, cornerHeight: barW / 2, transform: nil)
             ctx.setFillColor(accent)
             ctx.addPath(barPath)
             ctx.fillPath()
         }
 
-        let textX = padX + barW + (barW > 0 ? 10 * scale : 0)
-        let titleY = padY + subMeasured.height + gap + 4 * scale
+        let textX = boxX + padX + barW + (barW > 0 ? 10 * scale : 0)
+        let bottomExtra = progressTrackH > 0 ? (progressTrackH + 12 * scale) : 0
+        let titleY = padY + bottomExtra + subMeasured.height + gap + 4 * scale
         let titleRect = CGRect(x: textX, y: titleY, width: CGFloat(cardW) - textX - padX, height: titleMeasured.height + 6)
         CTFrameDraw(CTFramesetterCreateFrame(titleFS, CFRange(), CGPath(rect: titleRect, transform: nil), nil), ctx)
 
         if let subFS {
-            let subRect = CGRect(x: textX, y: padY + 2 * scale, width: CGFloat(cardW) - textX - padX, height: subMeasured.height + 6)
+            let subRect = CGRect(x: textX, y: padY + bottomExtra + 2 * scale, width: CGFloat(cardW) - textX - padX, height: subMeasured.height + 6)
             CTFrameDraw(CTFramesetterCreateFrame(subFS, CFRange(), CGPath(rect: subRect, transform: nil), nil), ctx)
+        }
+
+        // Animated fill bar for progressBar
+        if progressTrackH > 0 {
+            let trackW = max(40, CGFloat(cardW) - textX - padX)
+            let trackRect = CGRect(x: textX, y: padY, width: trackW, height: progressTrackH)
+            let trackPath = CGPath(roundedRect: trackRect, cornerWidth: progressTrackH / 2, cornerHeight: progressTrackH / 2, transform: nil)
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.16))
+            ctx.addPath(trackPath)
+            ctx.fillPath()
+            let fillW = max(progressTrackH, trackW * CGFloat(progress))
+            let fillRect = CGRect(x: textX, y: padY, width: fillW, height: progressTrackH)
+            let fillPath = CGPath(roundedRect: fillRect, cornerWidth: progressTrackH / 2, cornerHeight: progressTrackH / 2, transform: nil)
+            ctx.setFillColor(accent)
+            ctx.addPath(fillPath)
+            ctx.fillPath()
         }
 
         guard let cg = ctx.makeImage() else { return nil }
