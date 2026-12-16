@@ -24,6 +24,11 @@ enum Smoke {
         ])!
         let outputMedia = try LinkedMediaDownload.mediaDescription(for: mediaResponse, bytes: 256)
         precondition(outputMedia.name == "output.mp4")
+        let typedMediaResponse = HTTPURLResponse(url: outputLink, statusCode: 200, httpVersion: nil, headerFields: [
+            "Content-Type": "video/mp4"
+        ])!
+        let typedMedia = try LinkedMediaDownload.mediaDescription(for: typedMediaResponse, bytes: 256)
+        precondition(typedMedia.type.conforms(to: .movie))
         let pageResponse = HTTPURLResponse(url: outputLink, statusCode: 200, httpVersion: nil, headerFields: [
             "Content-Type": "text/html"
         ])!

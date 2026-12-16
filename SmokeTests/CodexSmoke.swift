@@ -166,7 +166,7 @@ enum CodexSmoke {
     @MainActor
     private static func verifySkill(executable: URL, root: URL, supervisor: URL) async throws {
         let skills = AgentSkills(directory: URL(fileURLWithPath: "Resources/Skills", isDirectory: true))
-        precondition(skills.entries.count == 15 && skills.select("", for: "去掉口癖")?.id == "talking-head")
+        precondition(skills.entries.count == 28 && skills.select("", for: "去掉口癖")?.id == "talking-head")
         precondition(skills.select("", for: "改成9:16竖屏")?.id == "vertical-reframe")
         precondition(skills.select("", for: "用 HTML 做一个透明动效")?.id == "create-motion-graphics")
         precondition(skills.select("", for: "多机位同步对齐")?.id == "multicam-sync")

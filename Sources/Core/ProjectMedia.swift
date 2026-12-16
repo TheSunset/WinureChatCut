@@ -88,12 +88,16 @@ enum LinkedMediaDownload {
         let nameExtension = (suggestedName as NSString).pathExtension
         let type: UTType?
         if let mime, mime != "application/octet-stream", mime != "binary/octet-stream" {
-            type = UTType(mimeType: mime)
+            type = supportedType(mimeType: mime)
         } else {
-            type = [nameExtension, urlExtension].lazy.compactMap { UTType(filenameExtension: $0) }
-                .first(where: isSupported)
+            type = [nameExtension, urlExtension].lazy.compactMap(supportedType(filenameExtension:)).first
         }
-        guard let type, isSupported(type), let fileExtension = type.preferredFilenameExtension else {
+        guard let type, isSupported(type) else {
+            throw Failure.notMedia
+        }
+        let fallbackExtension = [nameExtension, urlExtension, mime?.split(separator: "/").last.map(String.init) ?? ""]
+            .first { supportedType(filenameExtension: $0) != nil }
+        guard let fileExtension = type.preferredFilenameExtension ?? fallbackExtension?.lowercased() else {
             throw Failure.notMedia
         }
         let stem = (suggestedName as NSString).deletingPathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -103,6 +107,42 @@ enum LinkedMediaDownload {
 
     private static func isSupported(_ type: UTType) -> Bool {
         type.conforms(to: .movie) || type.conforms(to: .audio) || type.conforms(to: .image)
+    }
+
+    private static func supportedType(mimeType: String) -> UTType? {
+        if let type = UTType(mimeType: mimeType), isSupported(type) { return type }
+        let parent: UTType
+        if mimeType.hasPrefix("video/") {
+            parent = .movie
+        } else if mimeType.hasPrefix("audio/") {
+            parent = .audio
+        } else if mimeType.hasPrefix("image/") {
+            parent = .image
+        } else {
+            return nil
+        }
+        return UTType(mimeType: mimeType, conformingTo: parent)
+    }
+
+    private static func supportedType(filenameExtension rawExtension: String) -> UTType? {
+        let ext = rawExtension.lowercased()
+        guard !ext.isEmpty else { return nil }
+        if let type = UTType(filenameExtension: ext), isSupported(type) { return type }
+
+        let video = Set(["mp4", "m4v", "mov", "avi", "mkv", "webm", "mpg", "mpeg", "ts", "m2ts", "3gp", "3g2", "hevc"])
+        let audio = Set(["m4a", "mp3", "wav", "aif", "aiff", "aac", "flac", "ogg", "opus", "caf"])
+        let image = Set(["jpg", "jpeg", "png", "gif", "heic", "heif", "tif", "tiff", "bmp", "webp"])
+        let parent: UTType
+        if video.contains(ext) {
+            parent = .movie
+        } else if audio.contains(ext) {
+            parent = .audio
+        } else if image.contains(ext) {
+            parent = .image
+        } else {
+            return nil
+        }
+        return UTType(filenameExtension: ext, conformingTo: parent)
     }
 
     private static func findYTDLP() -> URL? {

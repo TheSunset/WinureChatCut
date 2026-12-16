@@ -9,6 +9,7 @@ mkdir -p "$stage/modules" "$stage/results" "$stage/agents"
 
 echo "==> 1. Timeline editing rules smoke test"
 xcrun swiftc -module-cache-path "$stage/modules" \
+    -target arm64-apple-macos15.0 \
     Sources/Core/Timeline.swift Sources/Core/ProjectMedia.swift Sources/Core/StoragePaths.swift \
     Sources/Core/TimelineEditing.swift SmokeTests/TimelineDragSmoke.swift \
     -o "$stage/timeline"
@@ -23,9 +24,10 @@ h264_encoder="${H264_ENCODER:-libx264}"
     -c:v "$h264_encoder" "$stage/blue.mp4"
 "$ffmpeg_bin" -loglevel error -y -i "$stage/blue.mp4" -frames:v 1 "$stage/still.png"
 xcrun swiftc -module-cache-path "$stage/modules" \
+    -target arm64-apple-macos15.0 \
     Sources/Core/Timeline.swift Sources/Core/ProjectMedia.swift Sources/Core/StoragePaths.swift \
     Sources/Core/ProjectDocument.swift Sources/Core/TimelineEditing.swift Sources/Core/EditProposal.swift \
-    Sources/Core/AgentSkills.swift Sources/Core/MediaAnalysis.swift Sources/App/FinalCutExport.swift \
+    Sources/Core/AgentSkills.swift Sources/Core/MediaAnalysis.swift Sources/Core/FinalCutExport.swift \
     Sources/Core/StillImage.swift SmokeTests/Smoke.swift \
     -o "$stage/check"
 "$stage/check" "$stage/red.mp4" "$stage/blue.mp4" "$stage/results" "$stage/still.png"
@@ -33,6 +35,9 @@ xcrun swiftc -module-cache-path "$stage/modules" \
 echo "==> 3. Codex / Antigravity / Live MCP smoke test"
 xcrun clang -Wall -Wextra -Werror -O2 Sources/Supervisor/CodexSupervisor.c -o "$stage/supervisor"
 xcrun swiftc -module-cache-path "$stage/modules" \
+    -target arm64-apple-macos15.0 \
+    Sources/Core/ExpandedMCPTools.swift Sources/Core/VisionPeopleMatte.swift \
+    Sources/Core/LocalResourceCatalog.swift Sources/Core/MemoryStore.swift Sources/Core/FinalCutExport.swift \
     Sources/Core/Timeline.swift Sources/Core/ProjectMedia.swift Sources/Core/StoragePaths.swift \
     Sources/Core/ProjectDocument.swift Sources/Core/TimelineEditing.swift Sources/Core/EditProposal.swift \
     Sources/Core/AgentSkills.swift Sources/Core/MediaAnalysis.swift Sources/Core/SpeechCaptions.swift \

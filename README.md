@@ -101,9 +101,10 @@ ffmpeg -y -f lavfi -i color=red:s=320x240:r=30:d=2 -f lavfi -i sine=duration=2 \
   -c:v libx264 -c:a aac -shortest build/smoke/red.mp4
 ffmpeg -y -f lavfi -i color=blue:s=240x320:r=30:d=2 -c:v libx264 build/smoke/blue.mp4
 ffmpeg -y -i build/smoke/blue.mp4 -frames:v 1 build/smoke/still.png
-xcrun swiftc Sources/Core/Timeline.swift Sources/Core/ProjectMedia.swift Sources/Core/StoragePaths.swift \
+xcrun swiftc -target arm64-apple-macos15.0 \
+  Sources/Core/Timeline.swift Sources/Core/ProjectMedia.swift Sources/Core/StoragePaths.swift \
   Sources/Core/ProjectDocument.swift Sources/Core/TimelineEditing.swift Sources/Core/EditProposal.swift \
-  Sources/Core/AgentSkills.swift Sources/Core/MediaAnalysis.swift Sources/App/FinalCutExport.swift \
+  Sources/Core/AgentSkills.swift Sources/Core/MediaAnalysis.swift Sources/Core/FinalCutExport.swift \
   Sources/Core/StillImage.swift SmokeTests/Smoke.swift -o build/smoke/check
 build/smoke/check build/smoke/red.mp4 build/smoke/blue.mp4 build/smoke/results build/smoke/still.png
 ```
@@ -119,7 +120,8 @@ build/smoke/check build/smoke/red.mp4 build/smoke/blue.mp4 build/smoke/results b
 
 ```bash
 mkdir -p build/smoke
-xcrun swiftc -module-cache-path build/smoke/modules Sources/Core/Timeline.swift Sources/Core/ProjectMedia.swift \
+xcrun swiftc -target arm64-apple-macos15.0 -module-cache-path build/smoke/modules \
+  Sources/Core/Timeline.swift Sources/Core/ProjectMedia.swift \
   Sources/Core/StoragePaths.swift Sources/Core/TimelineEditing.swift SmokeTests/TimelineDragSmoke.swift \
   -o build/smoke/timeline
 build/smoke/timeline
