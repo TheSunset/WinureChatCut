@@ -242,7 +242,8 @@ final class CodexChat: ObservableObject {
         thread = nil
     }
 
-    func send(_ text: String, model: String = "", clips: [Clip], captions: [Caption],
+    func send(_ text: String, model: String = "", reasoningEffort: String = "",
+              clips: [Clip], captions: [Caption],
               mediaPool: [Clip] = [],
               canvas: CanvasSettings = .landscape1080p, markers: [TimelineMarker] = [],
               captionStyle: CaptionStyle = .standard, autoDuckBGM: Bool = false,
@@ -301,11 +302,16 @@ final class CodexChat: ObservableObject {
                 progress = "正在等待 Codex 回复…"
                 let task = EditProposal.instruction(text, references: extraReferences, legacyReference: reference)
                 let instruction = skill.map { task + "\n\nWinureChatCut selected workflow: " + $0.id } ?? task
-                let response = try await process.request("turn/start", [
+                var turnParams: CodexProcess.Object = [
                     "threadId": thread,
                     "input": [["type": "text", "text": instruction, "text_elements": []]],
                     "approvalPolicy": "never"
-                ])
+                ]
+                let normalizedEffort = reasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if ["low", "medium", "high", "minimal", "max"].contains(normalizedEffort) {
+                    turnParams["effort"] = normalizedEffort
+                }
+                let response = try await process.request("turn/start", turnParams)
                 let startedTurn = (response["turn"] as? CodexProcess.Object)?["id"] as? String
                 guard generation == current else {
                     if let startedTurn { Self.interrupt(process, thread: thread, turn: startedTurn) }

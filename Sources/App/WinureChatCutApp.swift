@@ -741,6 +741,25 @@ struct Editor: View {
                     project.transcripts = (project.transcripts ?? []).filter { $0.source != transcript.source } + [transcript]
                 }
             },
+            applyDesignStyle: { style in
+                change { doc in
+                    doc.designStyle = style
+                    if let style {
+                        doc.captionStyle = style.captionStyle == .standard ? nil : style.captionStyle
+                        if style.defaultFilter != .none {
+                            for idx in doc.clips.indices where doc.clips[idx].track > 0 {
+                                doc.clips[idx].colorFilter = style.defaultFilter
+                            }
+                        }
+                    }
+                }
+                if let style {
+                    notices = "已绑定并应用设计风格「\(style.name)」。"
+                } else {
+                    notices = "已清除当前设计风格绑定。"
+                }
+            },
+            openDesignStyles: { showDesignStyles = true },
             onCollapse: { showAgent = false }
         ) { proposal in
             try applyProposal(proposal)

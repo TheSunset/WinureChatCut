@@ -420,6 +420,8 @@ struct AgentPanel: View {
     var persistChat: ([SavedChatMessage]) -> Void
     var persistSessions: ([SavedChatSession]) -> Void = { _ in }
     var persistTranscript: (TimedTranscript) -> Void
+    var applyDesignStyle: (DesignStyle?) -> Void = { _ in }
+    var openDesignStyles: () -> Void = {}
     var onCollapse: () -> Void
     var onApply: (EditProposal) throws -> String
 
@@ -546,6 +548,9 @@ struct AgentPanel: View {
                         .buttonStyle(.plain)
                         .help("滚动到最新回复")
                     }
+                    if let mentionQuery = inlineMentionQuery {
+                        inlineMentionBar(query: mentionQuery)
+                    }
                     composer
                 }
                 .padding(.horizontal, 10)
@@ -555,6 +560,7 @@ struct AgentPanel: View {
         .background(StudioPalette.panel)
         .onAppear {
             antigravityAccount.refresh(customCLIPath: antigravityCLIPath)
+            if usingAntigravity { antigravityAccount.discoverModelsIfNeeded(customCLIPath: antigravityCLIPath) }
             claudeAccount.refresh(customCLIPath: claudeCLIPath)
             let saved = document().chatHistory ?? []
             if !saved.isEmpty {
@@ -569,7 +575,10 @@ struct AgentPanel: View {
         .onChange(of: backend, initial: true) {
             failure = nil
             if usingCodex { codexAccount.check() }
-            if usingAntigravity { antigravityAccount.refresh(customCLIPath: antigravityCLIPath) }
+            if usingAntigravity {
+                antigravityAccount.refresh(customCLIPath: antigravityCLIPath)
+                antigravityAccount.discoverModelsIfNeeded(customCLIPath: antigravityCLIPath)
+            }
             if usingClaude { claudeAccount.refresh(customCLIPath: claudeCLIPath) }
         }
         .onChange(of: currentProposal?.fingerprint) {
@@ -1072,11 +1081,126 @@ struct AgentPanel: View {
 
     private static let reasoningEfforts: [String] = ["Minimal", "Low", "Medium", "High", "Max"]
 
+    private var selectedSkillEntry: AgentSkill? {
+        guard !skillID.isEmpty else { return nil }
+        return skillCatalog.entries.first(where: { $0.id == skillID })
+    }
+
+    private var activeDesignStyle: DesignStyle? {
+        document().designStyle
+    }
+
+    private var hasTopComposerChips: Bool {
+        !references.isEmpty || selectedSkillEntry != nil || activeDesignStyle != nil
+    }
+
+    private var inlineMentionQuery: String? {
+        guard let atIdx = instruction.lastIndex(of: "@") else { return nil }
+        let after = instruction[instruction.index(after: atIdx)...]
+        guard !after.contains(" ") && !after.contains("\n") && after.count <= 24 else { return nil }
+        if atIdx > instruction.startIndex {
+            let before = instruction[instruction.index(before: atIdx)]
+            if before.isASCII && (before.isLetter || before.isNumber) { return nil }
+        }
+        return String(after)
+    }
+
+    private func inlineMentionCandidates(query: String) -> [AgentReferenceItem] {
+        let doc = document()
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var items: [AgentReferenceItem] = []
+        for clip in doc.clips {
+            items.append(AgentReferenceItem(id: clip.id, kind: .timelineClip, name: clip.name))
+        }
+        for asset in (doc.media ?? []) where !doc.clips.contains(where: { $0.id == asset.id }) {
+            items.append(AgentReferenceItem(id: asset.id, kind: .mediaAsset, name: asset.name))
+        }
+        for writing in (doc.writingDocs ?? []) {
+            items.append(AgentReferenceItem(id: writing.id, kind: .writingDoc, name: writing.title, excerpt: writing.content))
+        }
+        let filtered = q.isEmpty ? items : items.filter { $0.name.localizedStandardContains(q) }
+        return Array(filtered.prefix(6))
+    }
+
+    @ViewBuilder
+    private func inlineMentionBar(query: String) -> some View {
+        let candidates = inlineMentionCandidates(query: query)
+        if !candidates.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("选择要引用的片段、素材或剧本")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8).padding(.top, 5)
+                ForEach(candidates) { item in
+                    Button {
+                        if let atIdx = instruction.lastIndex(of: "@") {
+                            instruction = String(instruction[..<atIdx])
+                        }
+                        if !references.contains(where: { $0.id == item.id && $0.kind == item.kind }) {
+                            references.append(item)
+                        }
+                        focusRequest += 1
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: item.kind == .writingDoc ? "doc.richtext" : (item.kind == .mediaAsset ? "photo.on.rectangle" : "film"))
+                                .font(.caption2)
+                                .foregroundStyle(StudioPalette.accent)
+                                .frame(width: 14)
+                            Text(item.name).font(.caption).lineLimit(1)
+                            Spacer(minLength: 0)
+                            Text(item.kind == .writingDoc ? "剧本" : (item.kind == .mediaAsset ? "媒体池" : "时间线"))
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.bottom, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(StudioPalette.panel, in: RoundedRectangle(cornerRadius: 11))
+            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(StudioPalette.border, lineWidth: 1))
+            .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
+        }
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !references.isEmpty {
+            if hasTopComposerChips {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
+                        if let skill = selectedSkillEntry {
+                            HStack(spacing: 4) {
+                                Image(systemName: "book.fill").font(.caption2)
+                                Text("技能：\(skill.title)").font(.caption2.weight(.semibold)).lineLimit(1)
+                                Button {
+                                    skillID = ""
+                                } label: {
+                                    Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.purple.opacity(0.16), in: Capsule())
+                            .foregroundStyle(.purple)
+                        }
+                        if let style = activeDesignStyle {
+                            HStack(spacing: 4) {
+                                Image(systemName: "paintpalette.fill").font(.caption2)
+                                Text("风格：\(style.name)").font(.caption2.weight(.semibold)).lineLimit(1)
+                                Button {
+                                    applyDesignStyle(nil)
+                                } label: {
+                                    Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.teal.opacity(0.16), in: Capsule())
+                            .foregroundStyle(.teal)
+                        }
                         ForEach(references) { ref in
                             HStack(spacing: 4) {
                                 Image(systemName: ref.kind == .writingDoc ? "doc.richtext" : (ref.kind == .mediaAsset ? "photo.on.rectangle" : "film"))
@@ -1110,10 +1234,10 @@ struct AgentPanel: View {
             }
             .frame(height: 64)
             .padding(.horizontal, 4)
-            .padding(.top, references.isEmpty ? 4 : 0)
+            .padding(.top, hasTopComposerChips ? 0 : 4)
 
-            HStack(spacing: 8) {
-                // Agent + Dynamic Model + Reasoning Effort selector
+            HStack(spacing: 6) {
+                // Pill 1: Agent & Model selector (clean base model only)
                 Menu {
                     Section("Agent 选择") {
                         Button {
@@ -1138,68 +1262,58 @@ struct AgentPanel: View {
                         }
                     }
                     Divider()
-                    Section("设置") {
+                    Section("选择模型") {
                         if usingAntigravity {
-                            Menu("模型：\(activeModelDisplayName)") {
+                            Button {
+                                antigravityModel = ""
+                            } label: {
+                                Label("默认推荐模型", systemImage: antigravityModel.isEmpty ? "checkmark" : "")
+                            }
+                            ForEach(antigravityAccount.modelOptions) { option in
                                 Button {
-                                    antigravityModel = ""
+                                    antigravityModel = option.id
                                 } label: {
-                                    Label("默认推荐模型", systemImage: antigravityModel.isEmpty ? "checkmark" : "")
+                                    Label(option.name, systemImage: antigravityModel == option.id ? "checkmark" : "")
                                 }
-                                ForEach(antigravityAccount.modelOptions) { option in
-                                    Button {
-                                        antigravityModel = option.id
-                                    } label: {
-                                        Label(option.name, systemImage: antigravityModel == option.id ? "checkmark" : "")
-                                    }
-                                }
+                            }
+                            Divider()
+                            Button {
+                                antigravityAccount.discoverModelsIfNeeded(customCLIPath: antigravityCLIPath, force: true)
+                            } label: {
+                                Label(antigravityAccount.modelsLoadedLive ? "重新拉取 agy 模型列表" : "从本机 agy 拉取真实模型…", systemImage: "arrow.clockwise")
                             }
                         } else if usingCodex {
                             let codexList = codexAccount.models.isEmpty ? ["o3", "o4-mini", "gpt-5", "gpt-4.1"] : codexAccount.models
-                            Menu("模型：\(activeModelDisplayName)") {
+                            Button {
+                                codexModel = ""
+                            } label: {
+                                Label("Codex 默认模型", systemImage: codexModel.isEmpty ? "checkmark" : "")
+                            }
+                            ForEach(codexList, id: \.self) { m in
                                 Button {
-                                    codexModel = ""
+                                    codexModel = m
                                 } label: {
-                                    Label("Codex 默认模型", systemImage: codexModel.isEmpty ? "checkmark" : "")
-                                }
-                                ForEach(codexList, id: \.self) { m in
-                                    Button {
-                                        codexModel = m
-                                    } label: {
-                                        Label(m, systemImage: codexModel == m ? "checkmark" : "")
-                                    }
+                                    Label(m, systemImage: codexModel == m ? "checkmark" : "")
                                 }
                             }
                         } else if usingClaude {
-                            Menu("模型：\(activeModelDisplayName)") {
+                            Button {
+                                claudeModel = ""
+                            } label: {
+                                Label("Claude 默认模型", systemImage: claudeModel.isEmpty ? "checkmark" : "")
+                            }
+                            ForEach(claudeAccount.modelOptions) { option in
                                 Button {
-                                    claudeModel = ""
+                                    claudeModel = option.id
                                 } label: {
-                                    Label("Claude 默认模型", systemImage: claudeModel.isEmpty ? "checkmark" : "")
-                                }
-                                ForEach(claudeAccount.modelOptions) { option in
-                                    Button {
-                                        claudeModel = option.id
-                                    } label: {
-                                        Label(option.name, systemImage: claudeModel == option.id ? "checkmark" : "")
-                                    }
+                                    Label(option.name, systemImage: claudeModel == option.id ? "checkmark" : "")
                                 }
                             }
                         }
-
-                        Menu("推理强度：\(reasoningEffort)") {
-                            ForEach(Self.reasoningEfforts, id: \.self) { level in
-                                Button {
-                                    reasoningEffort = level
-                                } label: {
-                                    Label(level, systemImage: reasoningEffort == level ? "checkmark" : "")
-                                }
-                            }
-                        }
-
-                        Toggle("自动应用剪辑提案", isOn: $autoApply)
-                        Button("更多连接与 API 设置…") { settings = true }
                     }
+                    Divider()
+                    Toggle("自动应用剪辑提案", isOn: $autoApply)
+                    Button("更多连接与 API 设置…") { settings = true }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: usingAntigravity ? "sparkles" : (usingCodex ? "terminal" : (usingClaude ? "bolt.fill" : "cpu")))
@@ -1208,9 +1322,6 @@ struct AgentPanel: View {
                         Text(activeModelDisplayName)
                             .font(.caption.weight(.medium))
                             .lineLimit(1)
-                        Text(reasoningEffort)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8, weight: .semibold))
                             .foregroundStyle(.secondary)
@@ -1222,33 +1333,76 @@ struct AgentPanel: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .disabled(pending)
-                .help("切换 Agent、模型与推理强度")
+                .help("切换 Agent 与模型")
+
+                // Pill 2: Independent Reasoning Effort selector
+                let effortChoices = usingAntigravity ? antigravityAccount.reasoningOptions : Self.reasoningEfforts
+                Menu {
+                    Section("推理强度") {
+                        ForEach(effortChoices, id: \.self) { level in
+                            Button {
+                                reasoningEffort = level
+                            } label: {
+                                Label(level, systemImage: reasoningEffort.caseInsensitiveCompare(level) == .orderedSame ? "checkmark" : "")
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(reasoningEffort)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 7.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 7).padding(.vertical, 4)
+                    .background(StudioPalette.elevated.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .disabled(pending)
+                .help("切换模型推理强度（Minimal / Low / Medium / High / Max）")
 
                 Spacer(minLength: 0)
 
                 // + (@引用)
                 mentionMenu
 
-                // 🎨 设计风格快捷菜单
+                // 🎨 设计风格快捷菜单（直接绑定工程 DesignStyle，并随请求结构化传给 AI）
                 Menu {
-                    Section("设计风格预设") {
+                    Section("设计风格（选中即绑定为当前工程风格）") {
                         ForEach(DesignStyleStore.allStyles()) { style in
-                            Button(style.name) {
-                                let hint = "请按「\(style.name)」设计风格（滤镜：\(style.defaultFilter.label)，字幕：\(style.captionStyle.preset.label)）包装当前视频。"
-                                instruction = instruction.isEmpty ? hint : (instruction + "\n" + hint)
-                                focusRequest += 1
+                            Button {
+                                applyDesignStyle(style)
+                            } label: {
+                                Label(
+                                    "\(style.name)（\(style.defaultFilter.label) · \(style.captionStyle.preset.label)）",
+                                    systemImage: activeDesignStyle?.id == style.id ? "checkmark" : "paintpalette"
+                                )
                             }
                         }
                     }
+                    if activeDesignStyle != nil {
+                        Divider()
+                        Button("清除当前设计风格", role: .destructive) {
+                            applyDesignStyle(nil)
+                        }
+                    }
+                    Divider()
+                    Button("管理 / 新建设计风格…", systemImage: "slider.horizontal.3") {
+                        openDesignStyles()
+                    }
                 } label: {
-                    Image(systemName: "paintpalette")
+                    Image(systemName: activeDesignStyle == nil ? "paintpalette" : "paintpalette.fill")
                         .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(activeDesignStyle == nil ? Color.secondary : Color.teal)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help("套用视觉设计风格（Design Style）")
+                .help(activeDesignStyle.map { "当前设计风格：\($0.name)" } ?? "选择或管理视觉设计风格（Design Style）")
                 .disabled(pending)
 
                 // 📖 技能选择
@@ -1598,6 +1752,9 @@ struct AgentPanel: View {
         if !memoryBlock.isEmpty {
             refLines.append(memoryBlock)
         }
+        if let style = doc.designStyle {
+            refLines.append("Active project Design Style: \(style.name) (accent: \(style.accentHex), filter: \(style.defaultFilter.rawValue), captionPreset: \(style.captionStyle.preset.rawValue), titleKind: \(style.titleKind.rawValue))")
+        }
         refLines.append("Reasoning effort preference: \(reasoningEffort)")
         let prepared = doc.transcripts ?? []
 
@@ -1615,8 +1772,10 @@ struct AgentPanel: View {
             if let primaryClipRef, !allRefs.contains(where: { $0.contains(primaryClipRef.uuidString) }) {
                 allRefs.append("Referenced timeline clip ID: \(primaryClipRef.uuidString)")
             }
+            let resolvedModel = antigravityAccount.resolveModelID(baseID: antigravityModel, reasoningEffort: reasoningEffort)
             antigravity.send(
-                text, cliPath: antigravityCLIPath, model: antigravityModel,
+                text, cliPath: antigravityCLIPath, model: resolvedModel,
+                reasoningEffort: reasoningEffort,
                 sessionID: liveSessionID, document: doc, references: allRefs, skill: skill
             )
             return
@@ -1634,7 +1793,8 @@ struct AgentPanel: View {
         }
         if usingCodex {
             codex.send(
-                text, model: codexModel, clips: clips, captions: captions,
+                text, model: codexModel, reasoningEffort: reasoningEffort,
+                clips: clips, captions: captions,
                 mediaPool: doc.media ?? clips,
                 canvas: doc.effectiveCanvas, markers: doc.markers ?? [],
                 captionStyle: doc.effectiveCaptionStyle, autoDuckBGM: doc.autoDuckBGM == true,

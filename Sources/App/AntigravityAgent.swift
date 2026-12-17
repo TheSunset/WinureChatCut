@@ -343,6 +343,31 @@ final class AntigravityACPProcess {
             }
             if !parsed.isEmpty { return parsed }
         }
+        if let configs = sessionNewResponse["configOptions"] as? [Object],
+           let modelCfg = configs.first(where: { ($0["id"] as? String) == "model" || ($0["category"] as? String) == "model" }),
+           let options = modelCfg["options"] as? [Object] {
+            let parsed = options.compactMap { entry -> AntigravityModelOption? in
+                guard let id = (entry["value"] as? String) ?? (entry["id"] as? String), !id.isEmpty else { return nil }
+                let name = (entry["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return AntigravityModelOption(id: id, name: (name?.isEmpty == false) ? name! : id)
+            }
+            if !parsed.isEmpty { return parsed }
+        }
+        return []
+    }
+
+    static func parseReasoningOptions(from sessionNewResponse: Object) -> [String] {
+        guard let configs = sessionNewResponse["configOptions"] as? [Object] else { return [] }
+        for cfg in configs {
+            let cid = ((cfg["id"] as? String) ?? "").lowercased()
+            let cat = ((cfg["category"] as? String) ?? "").lowercased()
+            if cid.contains("reason") || cid.contains("effort") || cid.contains("think") || cat.contains("thought") {
+                if let options = cfg["options"] as? [Object] {
+                    let names = options.compactMap { ($0["name"] as? String) ?? ($0["value"] as? String) }
+                    if !names.isEmpty { return names }
+                }
+            }
+        }
         return []
     }
 
@@ -431,10 +456,15 @@ final class AntigravityAccount: ObservableObject {
     @Published private(set) var status = "尚未检查"
     @Published private(set) var busy = false
     @Published private(set) var modelOptions: [AntigravityModelOption] = [
-        .init(id: "gemini-4-carbon-medium", name: "Gemini 4 Carbon (Medium)"),
-        .init(id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)"),
+        .init(id: "gemini-4-neon", name: "Gemini 4 Neon"),
+        .init(id: "gemini-4-carbon", name: "Gemini 4 Carbon"),
+        .init(id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen"),
         .init(id: "flash", name: "Gemini Flash")
     ]
+    @Published private(set) var rawModelOptions: [AntigravityModelOption] = []
+    @Published private(set) var reasoningOptions: [String] = ["Minimal", "Low", "Medium", "High", "Max"]
+    @Published private(set) var modelsLoadedLive = false
+    private var modelDiscoveryTask: Task<Void, Never>?
 
     var canChatInApp: Bool { cliURL != nil }
     var hasAnySurface: Bool { cliURL != nil || desktopAppURL != nil }
@@ -457,9 +487,99 @@ final class AntigravityAccount: ObservableObject {
         }
     }
 
-    func updateCatalog(_ discovered: [AntigravityModelOption]) {
-        guard !discovered.isEmpty else { return }
-        modelOptions = discovered
+    private static let effortTokens = ["minimal", "low", "medium", "high", "max"]
+
+    /// Strips trailing effort suffix like " (Medium)" or "-high" so Model and Reasoning Effort stay cleanly separated.
+    static func stripEffort(from option: AntigravityModelOption) -> (baseID: String, baseName: String) {
+        var baseID = option.id
+        for token in effortTokens {
+            if baseID.lowercased().hasSuffix("-\(token)") {
+                baseID = String(baseID.dropLast(token.count + 1))
+                break
+            } else if baseID.lowercased().hasSuffix("_\(token)") {
+                baseID = String(baseID.dropLast(token.count + 1))
+                break
+            }
+        }
+        var baseName = option.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        for token in ["Minimal", "Low", "Medium", "High", "Max"] {
+            if baseName.hasSuffix(" (\(token))") {
+                baseName = String(baseName.dropLast(token.count + 3))
+                break
+            } else if baseName.hasSuffix(" \(token)") {
+                baseName = String(baseName.dropLast(token.count + 1))
+                break
+            }
+        }
+        return (baseID, baseName)
+    }
+
+    /// Resolves a clean base model ID + selected reasoning effort back to the exact raw `modelId` advertised by `agy` if one exists.
+    func resolveModelID(baseID: String, reasoningEffort: String) -> String {
+        guard !baseID.isEmpty else { return "" }
+        let effortLower = reasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !rawModelOptions.isEmpty {
+            if let exact = rawModelOptions.first(where: {
+                let s = Self.stripEffort(from: $0)
+                return s.baseID.caseInsensitiveCompare(baseID) == .orderedSame
+                    && ($0.id.lowercased().hasSuffix("-\(effortLower)") || $0.id.lowercased().hasSuffix("_\(effortLower)") || $0.name.lowercased().contains("(\(effortLower))"))
+            }) {
+                return exact.id
+            }
+            if let direct = rawModelOptions.first(where: { $0.id == baseID || Self.stripEffort(from: $0).baseID == baseID }) {
+                return direct.id
+            }
+        }
+        return baseID
+    }
+
+    func updateCatalog(_ discovered: [AntigravityModelOption], reasoning: [String] = []) {
+        if !discovered.isEmpty {
+            rawModelOptions = discovered
+            var seen = Set<String>()
+            var clean: [AntigravityModelOption] = []
+            for item in discovered {
+                let stripped = Self.stripEffort(from: item)
+                if seen.insert(stripped.baseID).inserted {
+                    clean.append(AntigravityModelOption(id: stripped.baseID, name: stripped.baseName))
+                }
+            }
+            modelOptions = clean.isEmpty ? discovered : clean
+            modelsLoadedLive = true
+        }
+        if !reasoning.isEmpty {
+            reasoningOptions = reasoning
+        }
+    }
+
+    func discoverModelsIfNeeded(customCLIPath: String = "", force: Bool = false) {
+        guard force || !modelsLoadedLive else { return }
+        guard modelDiscoveryTask == nil,
+              let executable = AntigravityACPProcess.findCLI(customPath: customCLIPath) else { return }
+        busy = true
+        modelDiscoveryTask = Task { [weak self] in
+            defer {
+                Task { @MainActor in
+                    self?.busy = false
+                    self?.modelDiscoveryTask = nil
+                }
+            }
+            do {
+                let proc = try await AntigravityACPProcess.start(executable: executable, instructions: "")
+                defer { proc.stop() }
+                let created = try await proc.request("session/new", [
+                    "cwd": proc.workspaceDirectory.path,
+                    "mcpServers": [AntigravityACPProcess.Object]()
+                ], timeoutSeconds: 20)
+                let models = AntigravityACPProcess.parseModels(from: created)
+                let reasoning = AntigravityACPProcess.parseReasoningOptions(from: created)
+                await MainActor.run {
+                    self?.updateCatalog(models, reasoning: reasoning)
+                }
+            } catch {
+                // Keep fallback catalog silently if CLI is not logged in yet
+            }
+        }
     }
 
     func signInInteractive(customCLIPath: String = "") {
@@ -513,6 +633,7 @@ final class AntigravityChat: ObservableObject {
     private var sessionID: String?
     private var messageIndex: Int?
     private var activeModel = ""
+    private var activeReasoningEffort = ""
     private var generation = UUID()
     private let launcher: @MainActor (URL, String) async throws -> AntigravityACPProcess
 
@@ -558,6 +679,7 @@ final class AntigravityChat: ObservableObject {
     }
 
     func send(_ text: String, cliPath: String = "", model: String = "",
+              reasoningEffort: String = "",
               sessionID liveEditorSessionID: String?, document: ProjectDocument,
               references: [String] = [], skill: AgentSkill? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -566,9 +688,10 @@ final class AntigravityChat: ObservableObject {
             failure = "未找到 agy CLI。请在模型设置中指定 agy 路径，或点击「一键接入 Antigravity MCP」后直接在 Antigravity.app 中对话剪辑。"
             return
         }
-        if model != activeModel {
+        if model != activeModel || reasoningEffort != activeReasoningEffort {
             sessionID = nil
             activeModel = model
+            activeReasoningEffort = reasoningEffort
         }
         messages.append(.init(user: true, text: trimmed))
         messageIndex = nil
@@ -621,8 +744,9 @@ final class AntigravityChat: ObservableObject {
                     }
                     sessionID = createdID
                     let models = AntigravityACPProcess.parseModels(from: created)
-                    if !models.isEmpty {
-                        AntigravityAccount.shared.updateCatalog(models)
+                    let reasoningOpts = AntigravityACPProcess.parseReasoningOptions(from: created)
+                    if !models.isEmpty || !reasoningOpts.isEmpty {
+                        AntigravityAccount.shared.updateCatalog(models, reasoning: reasoningOpts)
                     }
                     if !model.isEmpty {
                         _ = try? await client.request("session/set_config_option", [
@@ -630,6 +754,13 @@ final class AntigravityChat: ObservableObject {
                             "configId": "model",
                             "value": model
                         ], timeoutSeconds: 15)
+                    }
+                    if !reasoningEffort.isEmpty {
+                        _ = try? await client.request("session/set_config_option", [
+                            "sessionId": createdID,
+                            "configId": "reasoning_effort",
+                            "value": reasoningEffort.lowercased()
+                        ], timeoutSeconds: 10)
                     }
                 }
 
