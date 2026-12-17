@@ -767,12 +767,12 @@ struct TrackStrip: View {
         }
 
         if code == 51 || code == 117 {
-            if flags.isEmpty, handlePriorityDelete() { return true }
             if let trID = selectedTransitionClipID {
                 selectedTransitionClipID = nil
                 command(.removeTransition(trID))
                 return true
             }
+            if flags.isEmpty, handlePriorityDelete() { return true }
             if let gap = selectedGap {
                 selectedGap = nil
                 command(.deleteGap(gap))
@@ -1149,22 +1149,14 @@ struct TrackStrip: View {
             ghost.id = UUID()
             ghost.lane = targetLane
             ghost.position = time
-            if autoSplitVideoAudio, targetLane > 0, trackStates[-1]?.locked != true,
-               let pair = ghost.detachedAudioPair(audioLane: -1) {
-                dropGhosts = [pair.video, pair.audio]
-            } else {
-                dropGhosts = [ghost]
-            }
+            dropGhosts = TimelineEditing.sourceParts(ghost, on: clips, locked: Set(trackStates.filter { $0.value.locked }.keys),
+                                                     split: autoSplitVideoAudio)
         } else {
             let placeholderURL = URL(fileURLWithPath: "/tmp/incoming.mov")
             var videoGhost = Clip(url: placeholderURL, duration: 5, start: 0, end: 5, position: time, lane: lane, hasAudio: lane > 0)
             videoGhost.title = "拖入素材"
-            if autoSplitVideoAudio, lane > 0, trackStates[-1]?.locked != true,
-               let pair = videoGhost.detachedAudioPair(audioLane: -1) {
-                dropGhosts = [pair.video, pair.audio]
-            } else {
-                dropGhosts = [videoGhost]
-            }
+            dropGhosts = TimelineEditing.sourceParts(videoGhost, on: clips, locked: Set(trackStates.filter { $0.value.locked }.keys),
+                                                     split: autoSplitVideoAudio)
         }
     }
 
@@ -1218,6 +1210,7 @@ struct TrackStrip: View {
             }
         }
         .contextMenu {
+            effectRemovalMenu(for: clip)
             Button("在播放头切分（⌘B / ⌘K）") { splitAt(clip.id, currentTime()) }
                 .disabled(trackStates[clip.track]?.locked == true)
             Button("语音转写并生成字幕", systemImage: "waveform.badge.mic") { transcribeClip(clip) }
@@ -1288,6 +1281,36 @@ struct TrackStrip: View {
         .opacity(preview?.id == clip.id ? 0.4 : (clip.isDisabled ? 0.6 : 1))
         .offset(x: start * pointsPerSecond)
         .help("\(clip.name) · 起点 \(timecode(start)) · 时长 \(timecode(clip.length))")
+    }
+
+    @ViewBuilder
+    private func effectRemovalMenu(for clip: Clip) -> some View {
+        let active = Clip.visualEffects.filter { (clip[keyPath: $0.key] ?? 0) > 0 }
+        if clip.track > 0 && !active.isEmpty {
+            Menu("移除视频特效") {
+                ForEach(active, id: \.name) { effect in
+                    Button(effect.name) {
+                        var updated = clip
+                        updated[keyPath: effect.key] = nil
+                        commit(updated)
+                    }
+                }
+                Divider()
+                Button("移除全部视频特效") {
+                    var updated = clip
+                    updated.clearVisualEffects()
+                    commit(updated)
+                }
+            }.disabled(trackStates[clip.track]?.locked == true)
+        }
+        if clip.audioEffects != nil || clip.processedAudioURL != nil {
+            Button("移除音频效果") {
+                var updated = clip
+                updated.audioEffects = nil
+                updated.processedAudioURL = nil
+                commit(updated)
+            }.disabled(trackStates[clip.track]?.locked == true)
+        }
     }
 
     private func transitionSeamBlock(for clip: Clip) -> some View {

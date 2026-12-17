@@ -411,32 +411,10 @@ struct ProjectHome: View {
                 return
             }
             let canvas = await Self.detectCanvas(for: sources)
-            let autoSplit = UserDefaults.standard.object(forKey: "autoSplitVideoAudio") as? Bool ?? true
             var doc = ProjectDocument()
             doc.canvas = canvas == .landscape1080p ? nil : canvas
             doc.media = sources
-            var videoCursor = 0.0
-            var audioCursor = 0.0
-            var timelineClips: [Clip] = []
-            for source in sources {
-                var clip = source
-                clip.id = UUID()
-                if clip.track > 0 {
-                    clip.position = videoCursor
-                    if autoSplit, let pair = clip.detachedAudioPair(audioLane: -1) {
-                        timelineClips.append(pair.video)
-                        timelineClips.append(pair.audio)
-                        audioCursor = max(audioCursor, videoCursor + pair.audio.length)
-                    } else {
-                        timelineClips.append(clip)
-                    }
-                    videoCursor += clip.length
-                } else {
-                    clip.position = audioCursor
-                    timelineClips.append(clip)
-                    audioCursor += clip.length
-                }
-            }
+            let timelineClips = TimelineEditing.appendSources(sources, to: [], locked: [])
             doc.clips = timelineClips
             let title = urls.first.map { $0.deletingPathExtension().lastPathComponent } ?? "未命名工程"
             perform { library in

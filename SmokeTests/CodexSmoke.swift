@@ -13,6 +13,7 @@ enum CodexSmoke {
             fakeAntigravityACPServer()
             return
         }
+        try await verifyEditingLoop()
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let supervisor = URL(fileURLWithPath: CommandLine.arguments[2]).standardizedFileURL
         if CommandLine.arguments.contains("--real") {
@@ -100,6 +101,62 @@ enum CodexSmoke {
     }
 
     @MainActor
+    private static func verifyEditingLoop() async throws {
+        var doc = ProjectDocument()
+        var video = Clip(url: URL(fileURLWithPath: "/tmp/test.mp4"), duration: 4, end: 4, position: 0)
+        video.linkGroupID = UUID()
+        var audio = video
+        audio.id = UUID()
+        audio.audioOnly = true
+        audio.lane = -1
+        doc.clips = [video, audio]
+        let original = doc
+        var writes = 0
+        func call(_ name: String, _ args: [String: Any]) async throws -> [String: Any] {
+            let result = try await ExpandedMCPTools.execute(name: name, arguments: args, loadDocument: { doc },
+                saveDocument: { mutate in try mutate(&doc); writes += 1 }, live: nil)
+            return try JSONSerialization.jsonObject(with: Data(result[0].text!.utf8)) as! [String: Any]
+        }
+        let snapshot = try await call("inspect_item", [:])
+        let operations: [[String: Any]] = [
+            ["action": "effect", "clipID": video.id.uuidString, "text": "暗角", "amount": 0.5],
+            ["action": "cut_ranges", "clipID": video.id.uuidString, "ranges": [["start": 1, "end": 2]], "ripple": true]
+        ]
+        var args: [String: Any] = ["revision": snapshot["revision"]!, "operations": operations]
+        let trial = try await call("edit_item", args)
+        precondition(trial["durationSeconds"] as? Double == 3 && writes == 0 && doc == original)
+        args["commit"] = true
+        args["operations"] = operations + [["action": "remove", "clipID": UUID().uuidString]]
+        do { _ = try await call("edit_item", args); preconditionFailure() } catch is ProposalError {}
+        precondition(doc == original && writes == 0)
+        args["operations"] = operations
+        _ = try await call("edit_item", args)
+        precondition(doc.clips.count == 4 && doc.clips.first?.vignette == 0.5)
+        let pairs = Dictionary(grouping: doc.clips, by: { $0.linkGroupID! })
+        precondition(pairs.count == 2 && pairs.values.allSatisfy {
+            $0.count == 2 && $0[0].position == $0[1].position && $0[0].length == $0[1].length
+        })
+        do { _ = try await call("edit_item", args); preconditionFailure() } catch is ProposalError {}
+        precondition(writes == 1)
+        doc = original
+        doc.transcripts = [TimedTranscript(source: video.url, segments: [.init(start: 1, end: 2, text: "口癖")])]
+        doc.trackStates = [-1: TimelineTrackState(locked: true)]
+        func deletion() async throws -> [String: Any] {
+            let script = try await call("read_script", ["clipID": video.id.uuidString])
+            return ["clipID": video.id.uuidString, "scriptRevision": script["scriptRevision"]!,
+                    "deleteSentenceIndices": [0], "smoothAudio": false]
+        }
+        let locked = try await deletion()
+        do { _ = try await call("apply_script", locked); preconditionFailure() } catch is ProposalError {}
+        doc.trackStates = nil
+        do { _ = try await call("apply_script", locked); preconditionFailure() } catch is ProposalError {}
+        let fresh = try await deletion()
+        _ = try await call("apply_script", fresh)
+        precondition(writes == 2 && doc.clips.count == 4)
+        print("Agent inspection, simulation, atomic commit, linked cuts, locks and stale revision checks passed.")
+    }
+
+    @MainActor
     private static func verifyProjectWriteBoundaries() throws {
         var document = ProjectDocument()
         for index in 1..<ProjectDocument.maxSequenceCount {
@@ -158,6 +215,22 @@ enum CodexSmoke {
         )
         let loaded = try ProjectDocument.load(project)
         precondition(loaded.clips.count == 1 && loaded.media?.count == 1)
+        if CommandLine.arguments.count > 3 {
+            let video = CommandLine.arguments[3]
+            _ = try await MCPToolCatalog.executeOffline(
+                name: "import_media", arguments: ["paths": [video], "appendToTimeline": true], defaultProject: project
+            )
+            let imported = try ProjectDocument.load(project)
+            precondition(imported.clips.map(\.track) == [-1, 1, -2])
+            precondition(imported.clips[1].volume == 0 && imported.clips[2].audioOnly == true)
+            precondition(imported.clips[1].linkGroupID != nil && imported.clips[1].linkGroupID == imported.clips[2].linkGroupID)
+            let proposal = EditProposal(fingerprint: try EditProposal.signature(imported.clips, []), operations: [
+                .init(action: .placeMedia, mediaID: imported.media!.last!.id, placement: "append")
+            ])
+            let result = try proposal.apply(to: imported)
+            precondition(result.clips.suffix(2).map(\.track) == [1, -1])
+            precondition(result.clips[3].position == result.clips[4].position)
+        }
         print("Offline media import coordinated write and reopen passed.")
     }
 
@@ -276,7 +349,34 @@ enum CodexSmoke {
               agyChat.proposal?.operations.first?.action == .canvas else {
             throw ProposalError.invalid("Antigravity ACP smoke failed: \(agyChat.failure ?? "unexpected output")")
         }
-        print("Antigravity ACP client, login-state symlink, dynamic models, mcp_config.json installer, and Live Socket MCP bridge passed.")
+        agyChat.send("等待手动停止", cliPath: executable.path, model: "gemini-4-neon-high",
+                     sessionID: "test-session", document: ProjectDocument())
+        for _ in 0..<100 where agyChat.messages.last?.text != "处理中" {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        precondition(agyChat.pending && agyChat.messages.last?.text == "处理中")
+        agyChat.stop()
+        precondition(!agyChat.pending)
+        agyChat.send("继续", cliPath: executable.path, model: "gemini-4-neon-high",
+                     sessionID: "test-session", document: ProjectDocument())
+        for _ in 0..<100 where agyChat.pending {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        precondition(!agyChat.pending && agyChat.failure == nil && agyChat.proposal != nil)
+        agyChat.send("模拟断线", cliPath: executable.path, model: "gemini-4-neon-high",
+                     sessionID: "test-session", document: ProjectDocument())
+        for _ in 0..<200 where agyChat.pending {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        precondition(agyChat.failure?.contains("已恢复会话") == true)
+        precondition(agyChat.messages.last?.text == "模拟断线")
+        agyChat.send("恢复后继续", cliPath: executable.path, model: "gemini-4-neon-high",
+                     sessionID: "test-session", document: ProjectDocument())
+        for _ in 0..<200 where agyChat.pending {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        precondition(!agyChat.pending && agyChat.failure == nil && agyChat.messages.last?.text == "已继续")
+        print("Antigravity ACP streaming, cancellation, follow-up, and Live Socket MCP bridge passed.")
     }
 
     private static func verifyProviderLayout(root: URL) throws {
@@ -483,8 +583,14 @@ enum CodexSmoke {
             FileHandle.standardOutput.write(data)
         }
         var pendingPromptID: Any?
+        var promptCount = 0
         while let line = readLine() {
             guard let message = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? Object else { return }
+            if message["method"] as? String == "session/cancel",
+               (message["params"] as? Object)?["sessionId"] as? String == "agy-session-1" {
+                pendingPromptID = nil // Deliberately never reply to the cancelled request.
+                continue
+            }
             if let method = message["method"] as? String, let id = message["id"] {
                 let params = message["params"] as? Object ?? [:]
                 switch method {
@@ -492,6 +598,7 @@ enum CodexSmoke {
                     send(["id": id, "result": [
                         "protocolVersion": 1,
                         "agentInfo": ["name": "agy", "version": "2.0.0"],
+                        "agentCapabilities": ["loadSession": true],
                         "_meta": ["antigravity": ["systemPrompt": ["append": true]]]
                     ]])
                 case "session/new":
@@ -507,10 +614,39 @@ enum CodexSmoke {
                         ],
                         "configOptions": [["id": "model", "type": "select"]]
                     ]])
+                case "session/load":
+                    guard params["sessionId"] as? String == "agy-session-1" else { return }
+                    promptCount = 4
+                    send(["id": id, "result": [:] as Object])
                 case "session/set_model", "session/set_config_option":
                     send(["id": id, "result": [:] as Object])
                 case "session/prompt":
+                    guard pendingPromptID == nil else { return }
                     pendingPromptID = id
+                    promptCount += 1
+                    if promptCount == 4 { return }
+                    if promptCount == 5 {
+                        let padding = String(repeating: "x", count: 32768)
+                        for _ in 0..<128 {
+                            send(["method": "session/update", "params": [
+                                "sessionId": "agy-session-1",
+                                "update": ["sessionUpdate": "agent_thought_chunk", "content": ["type": "text", "text": padding]]
+                            ]])
+                        }
+                        send(["method": "session/update", "params": [
+                            "sessionId": "agy-session-1",
+                            "update": ["sessionUpdate": "agent_message_chunk", "content": ["type": "text", "text": "已继续"]]
+                        ]])
+                        send(["id": id, "result": ["stopReason": "end_turn"]])
+                        continue
+                    }
+                    if promptCount == 2 {
+                        send(["method": "session/update", "params": [
+                            "sessionId": "agy-session-1",
+                            "update": ["sessionUpdate": "agent_message_chunk", "content": ["type": "text", "text": "处理中"]]
+                        ]])
+                        continue
+                    }
                     send(["id": 99, "method": "session/request_permission", "params": [
                         "sessionId": "agy-session-1",
                         "options": [["optionId": "allow-1", "kind": "allow_once"]]

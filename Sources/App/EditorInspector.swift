@@ -878,6 +878,12 @@ private struct ClipInspector: View {
                 if value.track > 0 && activeTab == .effects {
                     GroupBox("像素视觉特效") {
                         VStack(alignment: .leading, spacing: 8) {
+                            Button("移除全部视频特效", systemImage: "trash") {
+                                var updated = value
+                                updated.clearVisualEffects()
+                                edit = updated
+                                commit(updated)
+                            }
                             sliderRow("暗角 Vignette", value: Binding(
                                 get: { edit.vignette ?? 0 },
                                 set: { edit.vignette = $0 < 0.02 ? nil : $0 }
@@ -3779,8 +3785,11 @@ struct StudioEffectsLibraryPane: View {
     var applyFilter: (ColorFilterPreset) -> Void
     var applyTransition: (VideoTransitionPreset) -> Void = { _ in }
     var applyClipTransform: ((inout Clip) -> Void) -> Void = { _ in }
+    var applyAudioTransform: ((inout Clip) -> Void) -> Void = { _ in }
     var importSoundToTimeline: (URL) -> Void = { _ in }
     var addMotionGraphic: (MotionGraphicOverlay.Kind) -> Void = { _ in }
+    var overlays: [MotionGraphicOverlay] = []
+    var removeMotionGraphic: (MotionGraphicOverlay.ID) -> Void = { _ in }
     var applyVerticalBlurAll: (Bool) -> Void
     var applyDissolveAll: () -> Void
     var setAutoDuck: (Bool) -> Void
@@ -4058,6 +4067,18 @@ struct StudioEffectsLibraryPane: View {
             q.isEmpty || $0.label.localizedStandardContains(q) || $0.defaultTitle.localizedStandardContains(q)
         }
         return VStack(alignment: .leading, spacing: 8) {
+            if !overlays.isEmpty {
+                Text("时间线中的动效").font(.caption.weight(.medium))
+                ForEach(overlays) { overlay in
+                    HStack {
+                        Text("\(overlay.start, specifier: "%.2f")s · \(overlay.title)").lineLimit(1)
+                        Spacer()
+                        Button("移除动效", systemImage: "trash") { removeMotionGraphic(overlay.id) }
+                            .labelStyle(.iconOnly).help("移除这条动效")
+                    }.font(.caption)
+                }
+                Divider()
+            }
             Text("点击在播放头插入动态图形字卡（原生 MG 动画 · \(items.count) 套）").font(.caption2).foregroundStyle(.secondary)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 ForEach(items) { kind in
@@ -4368,38 +4389,49 @@ struct StudioEffectsLibraryPane: View {
 
     private var pixelEffectsGrid: some View {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cards: [(String, String, Color, Color, (inout Clip) -> Void)] = [
-            ("相机抖动", "waveform.path.ecg", .orange, .red, { $0.cameraShake = ($0.cameraShake ?? 0) > 0.1 ? nil : 0.45 }),
-            ("局部马赛克", "square.grid.3x3.fill", .indigo, .blue, { $0.localMosaic = ($0.localMosaic ?? 0) > 0.1 ? nil : 0.5 }),
-            ("舞台聚光灯", "light.max", .yellow, .black, { $0.stageSpotlight = ($0.stageSpotlight ?? 0) > 0.1 ? nil : 0.6 }),
-            ("复古 CRT", "tv", .teal, .purple, { $0.retroCRT = ($0.retroCRT ?? 0) > 0.1 ? nil : 0.65 }),
-            ("移轴景深", "camera.aperture", .cyan, .indigo, { $0.tiltShift = ($0.tiltShift ?? 0) > 0.1 ? nil : 0.6 }),
-            ("中心放大镜", "plus.magnifyingglass", .mint, .blue, { $0.magnify = ($0.magnify ?? 0) > 0.1 ? nil : 0.55 }),
-            ("色差故障", "sparkles.tv", .pink, .cyan, { $0.glitchSplit = ($0.glitchSplit ?? 0) > 0.1 ? nil : 0.45 }),
-            ("胶片颗粒", "film", .brown, .black, { $0.filmGrain = ($0.filmGrain ?? 0) > 0.1 ? nil : 0.45 })
+        let cards: [(String, String, Color, Color, WritableKeyPath<Clip, Double?>, Double)] = [
+            ("相机抖动", "waveform.path.ecg", .orange, .red, \.cameraShake, 0.45),
+            ("局部马赛克", "square.grid.3x3.fill", .indigo, .blue, \.localMosaic, 0.5),
+            ("舞台聚光灯", "light.max", .yellow, .black, \.stageSpotlight, 0.6),
+            ("复古 CRT", "tv", .teal, .purple, \.retroCRT, 0.65),
+            ("移轴景深", "camera.aperture", .cyan, .indigo, \.tiltShift, 0.6),
+            ("中心放大镜", "plus.magnifyingglass", .mint, .blue, \.magnify, 0.55),
+            ("色差故障", "sparkles.tv", .pink, .cyan, \.glitchSplit, 0.45),
+            ("胶片颗粒", "film", .brown, .black, \.filmGrain, 0.45)
         ]
         let filtered = cards.filter { q.isEmpty || $0.0.localizedStandardContains(q) }
         return VStack(alignment: .leading, spacing: 8) {
-            Text(selectedClip != nil ? "点击叠加或取消特效（应用到选中片段）" : "请先选中视频片段")
+            Text((selectedClip?.track ?? 0) > 0 ? "再次点击已勾选的特效即可移除" : "请先选中视频片段")
                 .font(.caption2).foregroundStyle(.secondary)
+            if (selectedClip?.track ?? 0) > 0 {
+                Button("移除所选视频的全部特效", systemImage: "trash") {
+                    applyClipTransform { $0.clearVisualEffects() }
+                }
+            }
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 ForEach(filtered, id: \.0) { item in
                     Button {
-                        applyClipTransform(item.4)
+                        let active = (selectedClip?[keyPath: item.4] ?? 0) > 0
+                        applyClipTransform { $0[keyPath: item.4] = active ? nil : item.5 }
                     } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             LinearGradient(colors: [item.2.opacity(0.85), item.3.opacity(0.85)], startPoint: .topLeading, endPoint: .bottomTrailing)
                                 .frame(height: 44)
                                 .overlay { Image(systemName: item.1).font(.callout.weight(.semibold)).foregroundStyle(.white) }
                                 .clipShape(RoundedRectangle(cornerRadius: 5))
-                            Text(item.0).font(.caption2.weight(.medium)).lineLimit(1)
+                            HStack(spacing: 3) {
+                                if (selectedClip?[keyPath: item.4] ?? 0) > 0 {
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(StudioPalette.accent)
+                                }
+                                Text(item.0).font(.caption2.weight(.medium)).lineLimit(1)
+                            }
                         }
                         .padding(5)
                         .background(StudioPalette.elevated, in: RoundedRectangle(cornerRadius: 7))
                         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(StudioPalette.border, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                    .disabled(selectedClip == nil)
+                    .disabled((selectedClip?.track ?? 0) <= 0)
                 }
             }
         }
@@ -4455,7 +4487,7 @@ struct StudioEffectsLibraryPane: View {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 ForEach(presets) { preset in
                     Button {
-                        applyClipTransform { clip in
+                        applyAudioTransform { clip in
                             clip.audioEffects = preset.settings
                         }
                     } label: {

@@ -1,11 +1,12 @@
 import AVFoundation
 import CoreGraphics
 import Foundation
+import CryptoKit
 import ImageIO
 import UniformTypeIdentifiers
 
-/// 28 additional client-side MCP tools aligned with ChatCut's local editing, playback,
-/// project, library, memory, skill, and on-device Vision workflows (total 52 tools).
+/// Additional client-side MCP tools aligned with ChatCut's local editing, playback,
+/// project, library, memory, skill, and on-device Vision workflows.
 enum ExpandedMCPTools {
     struct LiveCallbacks {
         var playbackState: (() -> [String: Any])?
@@ -16,7 +17,66 @@ enum ExpandedMCPTools {
 
     static let toolNames: Set<String> = Set(toolSchemas.compactMap { $0["name"] as? String })
 
+    static let editingWorkflow = """
+    Read read_project and inspect_item first. Plan from actual assets, locked lanes and linked IDs.
+    Use read_script for speech. For an aligned linked pair cut_ranges cuts both streams once;
+    for move, trim or remove include each intended linked ID in the same batch.
+    Simulate operations with edit_item (commit omitted) using the inspected revision. Check the resulting
+    clips, captions and duration. Simulation IDs are temporary. For review submit the same operations and original revision via
+    propose_edit and wait for approval. Only when direct editing is authorized use edit_item with commit=true
+    and the original revision. Never submit both. After a commit re-read inspect_item, validate_project and
+    preview_timeline near cuts. If interrupted or stale, re-read before deciding what remains. Never replay
+    blindly. Distinguish simulated, awaiting review, applied and exported. Never edit project files directly.
+    """
+
+    @MainActor
+    static func revision(_ doc: ProjectDocument) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var hash = SHA256()
+        func add<T: Encodable>(_ value: T) throws { hash.update(data: try encoder.encode(value)) }
+        try add(doc.currentSequenceID)
+        try add(doc.clips)
+        try add(doc.media)
+        try add(doc.captions)
+        try add(doc.effectiveCanvas)
+        try add(doc.markers)
+        try add(doc.effectiveCaptionStyle)
+        try add(doc.autoDuckBGM)
+        try add(doc.trackStates)
+        try add(doc.writingDocs)
+        try add(doc.transcripts)
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    @MainActor
+    private static func inspect(_ doc: ProjectDocument) throws -> [String: Any] {
+        var result = try EditProposal.context(doc.clips, doc.captions ?? [], mediaPool: doc.media ?? doc.clips,
+            canvas: doc.effectiveCanvas, markers: doc.markers ?? [], captionStyle: doc.effectiveCaptionStyle,
+            autoDuckBGM: doc.autoDuckBGM == true, transcripts: doc.transcripts ?? [])
+        result["revision"] = try revision(doc)
+        result["sequenceID"] = doc.currentSequenceID.uuidString
+        result["lockedLanes"] = (doc.trackStates ?? [:]).filter { $0.value.locked }.keys.sorted()
+        result["effectNames"] = Clip.visualEffects.map(\.name)
+        result["durationSeconds"] = Timeline.positioned(doc.clips).map { ($0.position ?? 0) + $0.length }.max() ?? 0
+        return result
+    }
+
     static let toolSchemas: [[String: Any]] = [
+        ["name": "inspect_item", "description": "Inspect active timeline, media, effects, links, locks and revision. Times in seconds.",
+         "inputSchema": ["type": "object", "properties": ["sessionId": ["type": "string"], "projectPath": ["type": "string"]], "additionalProperties": false]],
+        ["name": "edit_item", "description": "Simulate a batch by default. commit=true writes immediately with revision check. " + EditProposal.operationInstructions,
+         "inputSchema": { () -> [String: Any] in
+            var schema = EditProposal.inputSchema
+            var properties = schema["properties"] as! [String: Any]
+            properties["sessionId"] = ["type": "string"]
+            properties["projectPath"] = ["type": "string"]
+            properties["revision"] = ["type": "string"]
+            properties["commit"] = ["type": "boolean", "default": false]
+            schema["properties"] = properties
+            schema["required"] = ["revision", "operations"]
+            return schema
+         }()],
         // 1. Memory & Skills
         [
             "name": "manage_memory",
@@ -149,12 +209,14 @@ enum ExpandedMCPTools {
         ],
         [
             "name": "apply_script",
-            "description": "Perform text-based rough cut by removing specified timeline ranges (and optionally rippling captions and smoothing audio cuts).",
+            "description": "Direct rough cut. Supply cutRanges OR deleteSentenceIndices with clipID, maxCharacters and scriptRevision from read_script. Ripples captions and linked streams.",
             "inputSchema": [
                 "type": "object",
-                "required": ["cutRanges"],
                 "properties": [
                     "clipID": ["type": "string"],
+                    "deleteSentenceIndices": ["type": "array", "items": ["type": "integer"], "minItems": 1, "uniqueItems": true],
+                    "scriptRevision": ["type": "string", "description": "From read_script. Repeat the same clipID and maxCharacters."],
+                    "maxCharacters": ["type": "integer"],
                     "cutRanges": [
                         "type": "array",
                         "items": [
@@ -494,6 +556,32 @@ enum ExpandedMCPTools {
         live: LiveCallbacks?
     ) async throws -> [MCPContentBlock] {
         switch name {
+        case "inspect_item":
+            return [.text(try MCPToolCatalog.encodeJSON(try inspect(loadDocument())))]
+        case "edit_item":
+            let commit = arguments["commit"] as? Bool ?? false
+            let data = try JSONSerialization.data(withJSONObject: arguments)
+            var proposal = try JSONDecoder().decode(EditProposal.self, from: data)
+            var response = ""
+            func stage(_ doc: inout ProjectDocument) throws {
+                guard let revisionID = arguments["revision"] as? String, revisionID == (try revision(doc)) else {
+                    throw ProposalError.invalid("工程已变化，请重新 inspect_item 后调整操作。")
+                }
+                proposal.fingerprint = try EditProposal.signature(doc.clips, doc.captions ?? [],
+                    canvas: doc.effectiveCanvas, markers: doc.markers ?? [])
+                let next = try proposal.apply(to: doc)
+                var result = try inspect(next)
+                result["status"] = commit ? "applied" : "simulated"
+                if !commit { result["revision"] = revisionID }
+                response = try MCPToolCatalog.encodeJSON(result)
+                doc = next
+            }
+            if commit { try saveDocument(stage) }
+            else {
+                var copy = try loadDocument()
+                try stage(&copy)
+            }
+            return [.text(response)]
         case "manage_memory":
             return [.text(try MCPToolCatalog.encodeJSON(try handleManageMemory(arguments)))]
 
@@ -972,6 +1060,7 @@ enum ExpandedMCPTools {
         }
     }
 
+    @MainActor
     private static func handleReadScript(_ args: [String: Any], document: ProjectDocument) throws -> [String: Any] {
         let positioned = Timeline.positioned(document.clips)
         let target: Clip
@@ -986,19 +1075,36 @@ enum ExpandedMCPTools {
             throw ProposalError.invalid("片段「\(target.name)」尚未转写，请先调用 transcribe_clip。")
         }
         let maxChars = args["maxCharacters"] as? Int ?? (document.effectiveCanvas.isPortrait ? 18 : 28)
+        guard (1...1000).contains(maxChars) else { throw ProposalError.invalid("分句字数必须在 1 到 1000 之间。") }
         let sentences = transcript.groupedTimelineSentences(for: target, maxCharacters: maxChars)
+        let token = try revision(document) + "-\(target.id)-\(maxChars)"
         return [
             "clipID": target.id.uuidString,
             "clipName": target.name,
+            "scriptRevision": token,
+            "maxCharacters": maxChars,
             "sentenceCount": sentences.count,
             "sentences": sentences.enumerated().map { idx, s in
-                ["index": idx, "start": (s.start * 100).rounded() / 100, "end": (s.end * 100).rounded() / 100, "text": s.text]
+                ["index": idx, "start": s.start, "end": s.end, "text": s.text]
             }
         ]
     }
 
+    @MainActor
     private static func handleApplyScript(_ args: [String: Any], document: inout ProjectDocument) throws -> [String: Any] {
-        guard let rawRanges = args["cutRanges"] as? [[String: Any]], !rawRanges.isEmpty else {
+        var requested = args["cutRanges"] as? [[String: Any]]
+        if args["deleteSentenceIndices"] != nil {
+            let script = try handleReadScript(args, document: document)
+            guard requested == nil, let indices = args["deleteSentenceIndices"] as? [Int],
+                  Set(indices).count == indices.count, args["clipID"] is String,
+                  let token = args["scriptRevision"] as? String, token == script["scriptRevision"] as? String,
+                  let sentences = script["sentences"] as? [[String: Any]],
+                  indices.allSatisfy({ sentences.indices.contains($0) }) else {
+                throw ProposalError.invalid("文稿已变化或句子索引无效，请重新 read_script。")
+            }
+            requested = indices.map { sentences[$0] }
+        }
+        guard let rawRanges = requested, !rawRanges.isEmpty else {
             throw ProposalError.invalid("请提供非空的 cutRanges 数组。")
         }
         let ranges: [CutRange] = try rawRanges.map { item in
@@ -1511,11 +1617,11 @@ enum ExpandedMCPTools {
         try saveDocument { doc in
             doc.media = (doc.media ?? doc.clips) + [clip]
             if append {
-                var placed = clip
-                placed.id = UUID()
-                placed.position = nil
-                placedID = placed.id.uuidString
-                doc.clips.append(placed)
+                let locked = Set((doc.trackStates ?? [:]).filter { $0.value.locked }.keys)
+                guard !locked.contains(clip.track) else { throw EditError.lockedTrack }
+                let parts = TimelineEditing.appendSources([clip], to: doc.clips, locked: locked)
+                placedID = parts.first?.id.uuidString
+                doc.clips.append(contentsOf: parts)
             }
         }
         var res: [String: Any] = [

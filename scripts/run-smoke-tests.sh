@@ -45,6 +45,6 @@ xcrun swiftc -module-cache-path "$stage/modules" \
     Sources/App/CodexProcess.swift Sources/App/CodexAgent.swift Sources/App/AntigravityAgent.swift \
     SmokeTests/CodexSmoke.swift \
     -o "$stage/codex-smoke"
-"$stage/codex-smoke" "$stage/agents" "$stage/supervisor"
+"$stage/codex-smoke" "$stage/agents" "$stage/supervisor" "$stage/red.mp4"
 
 echo "All smoke tests passed!"

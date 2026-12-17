@@ -8,7 +8,7 @@ struct EditProposal: Codable {
             case cutRanges = "cut_ranges"
             case captionUpdate = "caption_update"
             case captionRemove = "caption_remove"
-            case speed, fade, zoom, canvas, filter
+            case speed, fade, zoom, canvas, filter, effect
             case placeMedia = "place_media"
             case captionStyle = "caption_style"
             case autoDuck = "auto_duck"
@@ -50,6 +50,7 @@ struct EditProposal: Codable {
         var animation: String?
         var textColor: String?
         var enabled: Bool?
+        var amount: Double?
         var width: Int?
         var height: Int?
         var fps: Int?
@@ -66,7 +67,7 @@ struct EditProposal: Codable {
             case .remove, .captionRemove, .markerRemove: "trash"
             case .caption, .captionUpdate, .captionStyle: "captions.bubble"
             case .speed: "gauge.with.dots.needle.67percent"
-            case .fade, .zoom, .filter: "camera.filters"
+            case .fade, .zoom, .filter, .effect: "camera.filters"
             case .canvas: "aspectratio"
             case .marker: "flag.fill"
             case .saveWritingDoc: "doc.richtext"
@@ -91,6 +92,7 @@ struct EditProposal: Codable {
             case .speed: String(format: "设置 %@ 播放速度为 %.2gx", target, speed ?? 1)
             case .fade: "调整 \(target) 淡入淡出 / 透明度"
             case .zoom: String(format: "设置 %@ 画面缩放 %.2gx → %.2gx", target, zoom ?? 1, zoomEnd ?? zoom ?? 1)
+            case .effect: "设置 \(target) 特效 \(text ?? "") 为 \(amount ?? 0)"
             case .filter: filterDescription(target)
             case .captionStyle:
                 "更新全局字幕样式（\(([stylePreset, animation.map { "动画:\($0)" }, textColor.map { "颜色:\($0)" }].compactMap { $0 }).joined(separator: " · ").isEmpty ? "自定义" : ([stylePreset, animation.map { "动画:\($0)" }, textColor.map { "颜色:\($0)" }].compactMap { $0 }).joined(separator: " · "))）"
@@ -158,6 +160,7 @@ struct EditProposal: Codable {
     - fade (clipID, any of fadeIn, fadeOut, opacity)
     - zoom (clipID, zoom 0.1..8, optional zoomEnd 0.1..8)
     - filter (clipID, any of colorFilter: "none"|"cinematic_teal_orange"|"warm_vintage"|"clean_bright"|"cyber_neon"|"noir_mono", exposure -2..2, contrast 0.4..2.2, saturation 0..2.2, verticalBlurFill boolean)
+    - effect (clipID, text: exact visual effect name, amount: intensity, 0 removes that effect)
     - remove (clipID, keep gap)
     - split (clipID, timeline position)
     - cut_ranges (clipID, ranges: [{start,end}] in timeline seconds, optional ripple boolean, optional rippleAllTracks boolean; ripple automatically shifts/trims captions)
@@ -192,7 +195,7 @@ struct EditProposal: Codable {
                     "textColor": ["type": "string", "enum": CaptionStyle.TextColor.allCases.map(\.rawValue)],
                     "fontScale": ["type": "number"],
                     "verticalPosition": ["type": "string", "enum": CaptionStyle.VerticalPosition.allCases.map(\.rawValue)],
-                    "enabled": ["type": "boolean"],
+                    "enabled": ["type": "boolean"], "amount": ["type": "number", "minimum": 0],
                     "width": ["type": "integer"], "height": ["type": "integer"], "fps": ["type": "integer"],
                     "ripple": ["type": "boolean"], "rippleAllTracks": ["type": "boolean"],
                     "ranges": ["type": "array", "maxItems": 100, "items": [
@@ -330,12 +333,15 @@ struct EditProposal: Codable {
                 default: .append
                 }
                 let trackEnd = placed.filter { $0.track == targetLane }.map { ($0.position ?? 0) + $0.length }.max() ?? 0
-                instance.position = mode == .append ? (item.position ?? trackEnd) : (item.position ?? trackEnd)
+                instance.position = item.position ?? trackEnd
+                instance.linkGroupID = nil
+                guard !lockedTracks.contains(targetLane) else { throw EditError.lockedTrack }
                 if nextCanvas.isPortrait, targetLane > 0, instance.verticalBlurFill == nil {
                     instance.verticalBlurFill = true
                 }
+                let parts = TimelineEditing.sourceParts(instance, on: placed, locked: lockedTracks)
                 guard instance.isValid,
-                      let nextClips = TimelineEditing.place([instance], on: placed, operation: mode) else {
+                      let nextClips = TimelineEditing.place(parts, on: placed, operation: mode) else {
                     throw ProposalError.invalid("放置素材的时间范围或轨道无效。")
                 }
                 edited = nextClips
@@ -479,6 +485,12 @@ struct EditProposal: Codable {
                 }
                 if let zoom = item.zoom { edited[index].zoom = zoom }
                 if let zoomEnd = item.zoomEnd { edited[index].zoomEnd = zoomEnd }
+            case .effect:
+                guard edited[index].track > 0, let amount = item.amount, amount.isFinite, amount >= 0,
+                      let effect = Clip.visualEffects.first(where: { $0.name == item.text }) else {
+                    throw ProposalError.invalid("请指定视频片段、有效特效名和非负强度。")
+                }
+                edited[index][keyPath: effect.key] = amount == 0 ? nil : amount
             case .filter:
                 guard edited[index].track > 0 else {
                     throw ProposalError.invalid("只有视频轨道片段支持画面调色与背景模糊。")
@@ -525,6 +537,10 @@ struct EditProposal: Codable {
             }
             guard edited[index].isValid else { throw ProposalError.invalid("片段时间、轨道、速度或画面参数超出范围。") }
         }
+        for lane in lockedTracks {
+            guard Timeline.positioned(clips).filter({ $0.track == lane }) ==
+                  Timeline.positioned(edited).filter({ $0.track == lane }) else { throw EditError.lockedTrack }
+        }
         return AppliedState(
             clips: edited,
             captions: cues.sorted { $0.start < $1.start },
@@ -562,6 +578,11 @@ struct EditProposal: Codable {
                     "length": clip.length, "lane": clip.track, "volume": clip.volume ?? 1,
                     "speed": clip.effectiveSpeed, "hasTranscript": readySources.contains(clip.url)
                 ]
+                if let group = clip.linkGroupID { entry["linkGroupID"] = group.uuidString }
+                entry["audioOnly"] = clip.audioOnly == true
+                entry["effects"] = Dictionary(uniqueKeysWithValues: Clip.visualEffects.compactMap { effect in
+                    clip[keyPath: effect.key].map { (effect.name, $0) }
+                })
                 if let zoom = clip.zoom { entry["zoom"] = zoom }
                 if let zoomEnd = clip.zoomEnd { entry["zoomEnd"] = zoomEnd }
                 if let fadeIn = clip.fadeIn { entry["fadeIn"] = fadeIn }

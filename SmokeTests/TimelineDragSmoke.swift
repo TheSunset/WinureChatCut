@@ -46,6 +46,20 @@ enum TimelineDragSmoke {
         var avClip = Clip(url: clip.url, duration: 20, start: 0, end: 10, position: 0, lane: 1, hasAudio: true)
         avClip.volume = 0.9
         let pair = avClip.detachedAudioPair(audioLane: -1)!
+        let parts = TimelineEditing.appendSources([avClip, avClip], to: [pair.audio], locked: [-2], split: true)
+        precondition(parts.map(\.track) == [1, -3, 1, -1])
+        precondition(parts.map(\.position) == [0, 0, 10, 10])
+        precondition(parts[0].linkGroupID == parts[1].linkGroupID && parts[0].linkGroupID != parts[2].linkGroupID)
+        precondition(TimelineEditing.sourceParts(avClip, on: [], locked: [], split: false) == [avClip])
+        var silent = avClip
+        silent.hasAudio = false
+        precondition(TimelineEditing.sourceParts(silent, on: [], locked: [], split: true) == [silent])
+        var styled = avClip
+        for effect in Clip.visualEffects { styled[keyPath: effect.key] = 0.05 }
+        let styledPair = styled.detachedAudioPair()!
+        precondition(Clip.visualEffects.allSatisfy { styledPair.audio[keyPath: $0.key] == nil })
+        styled.clearVisualEffects()
+        precondition(styled == avClip)
         precondition(pair.video.volume == 0 && pair.audio.track == -1 && pair.audio.volume == 0.9)
         precondition(pair.video.linkGroupID != nil && pair.video.linkGroupID == pair.audio.linkGroupID)
         let linkedSplit = TimelineEditing.splitLinked([pair.video, pair.audio], id: pair.video.id, at: 4, fps: 30, linked: true)!

@@ -2,6 +2,10 @@
 
 用 SwiftUI / AppKit 实现编辑器，用 AVFoundation 实现播放、合成和导出。剪辑和文档保存可在离线状态下使用。
 
+[从一句话到时间线：原版 ChatCut 分析与本项目的 AI 剪辑流程](docs/ChatCut-Agent.md)
+
+[AI 剪辑 Agent 进展、后续计划与验收标准](docs/Agent-Roadmap.md)
+
 ## 从源码快速开始
 
 需要 Apple Silicon Mac、macOS 15 或更新版和 Xcode 26 或更新版。你可以直接用 Xcode 打开 `WinureChatCut.xcodeproj` 按 `⌘R` 运行调试，或在项目根目录执行命令行构建：

@@ -831,7 +831,7 @@ struct Editor: View {
                 )
             case "effects":
                 StudioEffectsLibraryPane(
-                    selectedClip: positionedSelection,
+                    selectedClip: document.clips.first { selectedClips.contains($0.id) && $0.track > 0 } ?? positionedSelection,
                     captionStyle: document.effectiveCaptionStyle,
                     autoDuckBGM: document.autoDuckBGM == true,
                     applyFilter: applyColorPreset,
@@ -854,7 +854,16 @@ struct Editor: View {
                     applyClipTransform: { transform in
                         guard !selectedClips.isEmpty else { return }
                         change { proj in
-                            for idx in proj.clips.indices where selectedClips.contains(proj.clips[idx].id) {
+                            for idx in proj.clips.indices where selectedClips.contains(proj.clips[idx].id) && proj.clips[idx].track > 0 {
+                                transform(&proj.clips[idx])
+                            }
+                        }
+                    },
+                    applyAudioTransform: { transform in
+                        guard !selectedClips.isEmpty else { return }
+                        change { proj in
+                            for idx in proj.clips.indices where selectedClips.contains(proj.clips[idx].id)
+                                && (proj.clips[idx].track < 0 || proj.clips[idx].canDetachAudio) {
                                 transform(&proj.clips[idx])
                             }
                         }
@@ -904,6 +913,13 @@ struct Editor: View {
                             proj.overlays = list
                         }
                         notices = "已在播放头插入 3 秒「\(kind.label)」动效叠层。"
+                    },
+                    overlays: document.overlays ?? [],
+                    removeMotionGraphic: { id in
+                        change { project in
+                            project.overlays?.removeAll { $0.id == id }
+                            if project.overlays?.isEmpty == true { project.overlays = nil }
+                        }
                     },
                     applyVerticalBlurAll: { enabled in
                         change { proj in
@@ -1783,13 +1799,8 @@ struct Editor: View {
         if document.effectiveCanvas.isPortrait, target > 0, clip.verticalBlurFill == nil {
             clip.verticalBlurFill = true
         }
-        let incoming: [Clip]
-        if autoSplitVideoAudio, target > 0, trackStates[-1]?.locked != true,
-           let pair = clip.detachedAudioPair(audioLane: -1) {
-            incoming = [pair.video, pair.audio]
-        } else {
-            incoming = [clip]
-        }
+        clip.linkGroupID = nil
+        let incoming = TimelineEditing.sourceParts(clip, on: placed, locked: lockedLanes, split: autoSplitVideoAudio)
         guard let next = TimelineEditing.place(incoming, on: placed, operation: operation) else {
             error = "无法在该时间放置片段。"
             return false
@@ -1934,34 +1945,10 @@ struct Editor: View {
     private func addSources(_ clips: [Clip], toTimeline: Bool = false) -> Bool {
         let items = sources + clips
         let canAppend = toTimeline && clips.allSatisfy { trackStates[$0.track]?.locked != true }
-        let isPortrait = document.effectiveCanvas.isPortrait
-        let placedExisting = Timeline.positioned(document.clips)
-        var videoEnd = placedExisting.filter { $0.track == 1 }.map { ($0.position ?? 0) + $0.length }.max() ?? 0
-        var audioEnd = placedExisting.filter { $0.track == -1 }.map { ($0.position ?? 0) + $0.length }.max() ?? 0
-        var inserted: [Clip] = []
-        if canAppend {
-            for source in clips {
-                var clip = source
-                clip.id = UUID()
-                if clip.track > 0 {
-                    clip.position = videoEnd
-                    if isPortrait, clip.verticalBlurFill == nil { clip.verticalBlurFill = true }
-                    if autoSplitVideoAudio, trackStates[-1]?.locked != true,
-                       let pair = clip.detachedAudioPair(audioLane: -1) {
-                        inserted.append(pair.video)
-                        inserted.append(pair.audio)
-                        audioEnd = max(audioEnd, videoEnd + pair.audio.length)
-                    } else {
-                        inserted.append(clip)
-                    }
-                    videoEnd += clip.length
-                } else {
-                    clip.position = audioEnd
-                    inserted.append(clip)
-                    audioEnd += clip.length
-                }
-            }
-        }
+        let inserted = canAppend ? TimelineEditing.appendSources(
+            clips, to: document.clips, locked: lockedLanes, split: autoSplitVideoAudio,
+            portrait: document.effectiveCanvas.isPortrait
+        ) : []
         let committed = change { project in
             project.media = items
             if let activeBin, let index = project.mediaBins?.firstIndex(where: { $0.id == activeBin }) {
@@ -2465,7 +2452,7 @@ struct Editor: View {
                     try await MediaAnalysis.renderAudioEffects(for: target, settings: settings)
                 }.value
                 change { doc in
-                    if let idx = doc.clips.firstIndex(where: { $0.id == target.id }) {
+                    if let idx = doc.clips.firstIndex(where: { $0.id == target.id && $0.audioEffects == target.audioEffects }) {
                         doc.clips[idx].audioEffects = settings
                         doc.clips[idx].processedAudioURL = processedURL
                     }

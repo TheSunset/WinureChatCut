@@ -30,6 +30,40 @@ struct CutRange: Codable, Hashable {
 }
 
 enum TimelineEditing {
+    static var autoSplitEnabled: Bool {
+        UserDefaults.standard.object(forKey: "autoSplitVideoAudio") as? Bool ?? true
+    }
+
+    // Pick a free lane so adding a video never overwrites music or another video's dialogue.
+    static func sourceParts(_ clip: Clip, on placed: [Clip], locked: Set<Int>,
+                            split: Bool = autoSplitEnabled) -> [Clip] {
+        guard split, clip.canDetachAudio, let start = clip.position else { return [clip] }
+        let occupied = Set(placed.compactMap { other -> Int? in
+            let offset = other.position ?? 0
+            guard other.track < 0, offset < start + clip.length - 0.000001,
+                  offset + other.length > start + 0.000001 else { return nil }
+            return other.track
+        })
+        guard let lane = (1...32).map({ -$0 }).first(where: { !locked.contains($0) && !occupied.contains($0) }),
+              let pair = clip.detachedAudioPair(audioLane: lane) else { return [clip] }
+        return [pair.video, pair.audio]
+    }
+
+    static func appendSources(_ sources: [Clip], to existing: [Clip], locked: Set<Int>,
+                              split: Bool = autoSplitEnabled, portrait: Bool = false) -> [Clip] {
+        var placed = Timeline.positioned(existing)
+        for source in sources {
+            var clip = source
+            clip.id = UUID()
+            clip.linkGroupID = nil
+            clip.position = placed.filter { $0.track == clip.track }.map { ($0.position ?? 0) + $0.length }.max() ?? 0
+            if portrait, clip.track > 0, clip.verticalBlurFill == nil { clip.verticalBlurFill = true }
+            let parts = sourceParts(clip, on: placed, locked: locked, split: split)
+            placed.append(contentsOf: parts)
+        }
+        return Array(placed.dropFirst(existing.count))
+    }
+
     static let frame = 1.0 / 30
 
     static func frameDuration(fps: Int) -> Double {
@@ -230,6 +264,12 @@ enum TimelineEditing {
         guard (1...100).contains(ranges.count), ranges.allSatisfy({
             $0.start.isFinite && $0.end.isFinite && $0.start >= start && $0.end <= end && $0.end > $0.start
         }) else { return nil }
+        guard !lockedTracks.contains(clip.track) else { return nil }
+        // Cut aligned linked streams together, preserving a distinct group per surviving interval.
+        let siblings = clips.filter { clip.linkGroupID != nil && $0.linkGroupID == clip.linkGroupID && $0.id != clip.id }
+        guard siblings.allSatisfy({ !lockedTracks.contains($0.track) &&
+            abs(($0.position ?? 0) - start) < 0.000001 && abs($0.length - clip.length) < 0.000001 }) else { return nil }
+        let affected = Set(siblings.map(\.track) + [clip.track])
         let ordered = ranges.sorted { $0.start < $1.start }
         var kept: [Clip] = []
         var cursor = start
@@ -244,15 +284,30 @@ enum TimelineEditing {
             removed += range.end - range.start
             cursor = range.end
         }
+        if !siblings.isEmpty {
+            for i in kept.indices.dropFirst() { kept[i].linkGroupID = UUID() }
+        }
         var result: [Clip] = []
         for item in clips {
+            if siblings.contains(where: { $0.id == item.id }) {
+                for (i, part) in kept.enumerated() {
+                    let from = start + (part.start - clip.start) / clip.effectiveSpeed
+                    let itemStart = item.position ?? 0
+                    guard var linked = fragment(item, from: max(itemStart, from),
+                                                to: min(itemStart + item.length, from + part.length), newIdentity: i > 0) else { return nil }
+                    linked.position = part.position
+                    linked.linkGroupID = part.linkGroupID
+                    result.append(linked)
+                }
+                continue
+            }
             if item.id == clip.id {
                 result.append(contentsOf: kept)
                 continue
             }
             var adjusted = item
             if ripple {
-                if item.track == clip.track {
+                if affected.contains(item.track) {
                     let position = item.position ?? 0
                     guard position >= end || position + item.length <= start else { return nil }
                     if position >= end { adjusted.position = max(0, position - removed) }

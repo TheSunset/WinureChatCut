@@ -369,6 +369,7 @@ enum MCPToolCatalog {
             "inputSchema": {
                 var schema = EditProposal.inputSchema
                 if var props = schema["properties"] as? [String: Any] {
+                    props["revision"] = ["type": "string", "description": "Original revision from inspect_item. Reject stale edits."]
                     props["autoApply"] = ["type": "boolean", "description": "Apply immediately (undoable) instead of waiting for user click."]
                     props["summary"] = ["type": "string", "description": "Brief summary shown in the editor chat."]
                     props["sessionId"] = ["type": "string"]
@@ -554,6 +555,9 @@ enum MCPToolCatalog {
         case "propose_edit":
             let url = try resolveProjectURL()
             let doc = try ProjectDocument.load(url)
+            if let supplied = arguments["revision"], (supplied as? String) != (try ExpandedMCPTools.revision(doc)) {
+                throw ProposalError.invalid("工程已变化，请重新 inspect_item 后再提交提案。")
+            }
             var cleanArgs = arguments
             cleanArgs.removeValue(forKey: "autoApply")
             cleanArgs.removeValue(forKey: "summary")
@@ -801,7 +805,6 @@ enum MCPToolCatalog {
         }
         let append = arguments["appendToTimeline"] as? Bool ?? false
         var addedMedia: [Clip] = []
-        var addedTimeline: [Clip] = []
         for raw in paths {
             let url = URL(fileURLWithPath: raw).standardizedFileURL
             guard FileManager.default.isReadableFile(atPath: url.path) else {
@@ -814,13 +817,10 @@ enum MCPToolCatalog {
                 try await Timeline.inspect(url)
             }
             addedMedia.append(clip)
-            if append {
-                var placed = clip
-                placed.id = UUID()
-                placed.position = nil
-                addedTimeline.append(placed)
-            }
         }
+        let locked = Set((document.trackStates ?? [:]).filter { $0.value.locked }.keys)
+        if append && addedMedia.contains(where: { locked.contains($0.track) }) { throw EditError.lockedTrack }
+        let addedTimeline = append ? TimelineEditing.appendSources(addedMedia, to: document.clips, locked: locked) : []
         document.media = (document.media ?? document.clips) + addedMedia
         if append {
             document.clips.append(contentsOf: addedTimeline)
@@ -1238,7 +1238,8 @@ enum LiveMCPSocketClient {
         }
         guard let line = response.split(separator: 10, maxSplits: 1).first,
               let decoded = try? JSONDecoder().decode(Envelope.self, from: Data(line)) else {
-            return nil
+            // The live editor may already have committed this edit. Never replay it offline.
+            throw ProposalError.invalid("实时工具响应中断，请先检查工程状态。")
         }
         if decoded.ok {
             return decoded.blocks ?? []
@@ -1340,7 +1341,6 @@ final class LiveMCPServer {
     }
 
     private nonisolated static func handleClient(_ client: Int32) {
-        defer { Darwin.close(client) }
         var noSigPipe: Int32 = 1
         setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
@@ -1356,36 +1356,38 @@ final class LiveMCPServer {
             }
         }
         let line = input.split(separator: 10, maxSplits: 1).first.map { Data($0) } ?? input
-        let semaphore = DispatchSemaphore(value: 0)
-        final class Box: @unchecked Sendable { var data = Data() }
-        let box = Box()
-
-        Task { @MainActor in
-            let envelope: LiveMCPSocketClient.Envelope
-            do {
-                guard let json = try JSONSerialization.jsonObject(with: line) as? [String: Any],
-                      let tool = json["tool"] as? String else {
-                    throw ProposalError.invalid("Invalid IPC payload.")
+        Task.detached {
+            defer { Darwin.close(client) }
+            guard var encoded = await response(for: line) else { return }
+            encoded.append(10)
+            encoded.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var offset = 0
+                while offset < raw.count {
+                    let count = Darwin.write(client, base.advanced(by: offset), raw.count - offset)
+                    if count < 0 && errno == EINTR { continue }
+                    guard count > 0 else { return }
+                    offset += count
                 }
-                let arguments = json["arguments"] as? [String: Any] ?? [:]
-                let projectPath = json["projectPath"] as? String
-                let blocks = try await LiveMCPServer.shared.dispatch(tool: tool, arguments: arguments, projectPath: projectPath)
-                envelope = LiveMCPSocketClient.Envelope(ok: true, blocks: blocks, error: nil)
-            } catch {
-                envelope = LiveMCPSocketClient.Envelope(ok: false, blocks: nil, error: error.localizedDescription)
-            }
-            if var encoded = try? JSONEncoder().encode(envelope) {
-                encoded.append(10)
-                box.data = encoded
-            }
-            semaphore.signal()
-        }
-        _ = semaphore.wait(timeout: .now() + .seconds(180))
-        if !box.data.isEmpty {
-            _ = box.data.withUnsafeBytes { raw in
-                raw.baseAddress.map { Darwin.write(client, $0, box.data.count) }
             }
         }
+    }
+
+    private static func response(for line: Data) async -> Data? {
+        let envelope: LiveMCPSocketClient.Envelope
+        do {
+            guard let json = try JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let tool = json["tool"] as? String else {
+                throw ProposalError.invalid("Invalid IPC payload.")
+            }
+            let arguments = json["arguments"] as? [String: Any] ?? [:]
+            let projectPath = json["projectPath"] as? String
+            let blocks = try await LiveMCPServer.shared.dispatch(tool: tool, arguments: arguments, projectPath: projectPath)
+            envelope = LiveMCPSocketClient.Envelope(ok: true, blocks: blocks, error: nil)
+        } catch {
+            envelope = LiveMCPSocketClient.Envelope(ok: false, blocks: nil, error: error.localizedDescription)
+        }
+        return try? JSONEncoder().encode(envelope)
     }
 
     private func resolveSession(arguments: [String: Any], projectPath: String?) -> EditorSession? {
@@ -1534,6 +1536,9 @@ final class LiveMCPServer {
             return [.text(try MCPToolCatalog.encodeJSON(result))]
 
         case "propose_edit":
+            if let supplied = arguments["revision"], (supplied as? String) != (try ExpandedMCPTools.revision(doc)) {
+                throw ProposalError.invalid("工程已变化，请重新 inspect_item 后再提交提案。")
+            }
             var cleanArgs = arguments
             let autoApply = cleanArgs.removeValue(forKey: "autoApply") as? Bool ?? false
             let summary = cleanArgs.removeValue(forKey: "summary") as? String

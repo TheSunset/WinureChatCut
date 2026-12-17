@@ -899,6 +899,17 @@ struct Clip: Codable, Identifiable, Hashable {
         return list
     }
 
+    static var visualEffects: [(name: String, key: WritableKeyPath<Clip, Double?>)] {
+        [("相机抖动", \.cameraShake), ("局部马赛克", \.localMosaic), ("舞台聚光灯", \.stageSpotlight),
+         ("复古 CRT", \.retroCRT), ("移轴景深", \.tiltShift), ("中心放大镜", \.magnify),
+         ("色差故障", \.glitchSplit), ("胶片颗粒", \.filmGrain), ("暗角", \.vignette),
+         ("高斯模糊", \.blurRadius), ("清晰锐化", \.sharpen)]
+    }
+
+    mutating func clearVisualEffects() {
+        for effect in Self.visualEffects { self[keyPath: effect.key] = nil }
+    }
+
     var canDetachAudio: Bool {
         track > 0 && audioOnly != true && hasAudio != false && (volume ?? 1) > 0.0001
     }
@@ -930,11 +941,7 @@ struct Clip: Codable, Identifiable, Hashable {
         audioPart.contrast = nil
         audioPart.saturation = nil
         audioPart.temperature = nil
-        audioPart.vignette = nil
-        audioPart.blurRadius = nil
-        audioPart.sharpen = nil
-        audioPart.filmGrain = nil
-        audioPart.glitchSplit = nil
+        audioPart.clearVisualEffects()
         audioPart.beautySmooth = nil
         audioPart.offsetX = nil
         audioPart.offsetY = nil
